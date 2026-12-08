@@ -16,6 +16,7 @@ public struct WorkoutPhysicsEngine {
             return sum + (((start + end) / 2.0) * step.duration)
         }
         let powerDuration = powerSteps.reduce(0.0) { $0 + $1.duration }
+        guard powerDuration > 0 else { return 0 }
         return totalWork / powerDuration
     }
     

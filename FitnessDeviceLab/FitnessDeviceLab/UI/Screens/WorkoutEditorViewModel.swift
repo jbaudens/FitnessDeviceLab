@@ -90,7 +90,7 @@ public class WorkoutEditorViewModel {
     
     public func duplicateSteps(ids: Set<UUID>) {
         let sortedIndices = ids.compactMap { id in steps.firstIndex(where: { $0.id == id }) }.sorted()
-        guard !sortedIndices.isEmpty else { return }
+        guard let lastIndex = sortedIndices.last else { return }
         
         let originalSteps = sortedIndices.map { steps[$0] }
         let copies = originalSteps.map { original in
@@ -104,7 +104,7 @@ public class WorkoutEditorViewModel {
             )
         }
         
-        let insertAt = sortedIndices.last! + 1
+        let insertAt = lastIndex + 1
         steps.insert(contentsOf: copies, at: insertAt)
         
         selectedStepIDs = Set(copies.map { $0.id })

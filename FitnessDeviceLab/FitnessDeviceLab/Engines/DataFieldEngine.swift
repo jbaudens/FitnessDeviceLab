@@ -226,7 +226,6 @@ public class DataFieldEngine {
         let slP = Double(instantPower) / currentRatio
         let homeP = slP * homeRatio
         let weight = settings.userWeight
-        
         self.liveStandard.instant = instantPower
         self.liveStandard.wattsPerKg = weight > 0 ? Double(instantPower) / weight : nil
         self.liveSeaLevel.instant = Int(round(slP))
@@ -598,6 +597,7 @@ public class DataFieldEngine {
     }
     
     nonisolated private static func getRollingAvg(_ samples: [Int], window: Int) -> Int? {
+        guard !samples.isEmpty, window > 0 else { return nil }
         let count = min(samples.count, window)
         let slice = samples.suffix(count)
         return Int(round(Double(slice.reduce(0, +)) / Double(count)))

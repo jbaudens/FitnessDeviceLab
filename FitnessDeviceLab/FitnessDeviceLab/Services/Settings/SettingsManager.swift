@@ -28,15 +28,33 @@ public class SettingsManager: SettingsProvider {
     }
 
     public var userFTP: Double {
-        didSet { defaults.set(userFTP, forKey: "userFTP") }
+        didSet {
+            if userFTP < 1.0 {
+                userFTP = 1.0
+                return
+            }
+            defaults.set(userFTP, forKey: "userFTP")
+        }
     }
 
     public var maxHR: Int {
-        didSet { defaults.set(maxHR, forKey: "maxHeartRate") }
+        didSet {
+            if maxHR < 1 {
+                maxHR = 1
+                return
+            }
+            defaults.set(maxHR, forKey: "maxHeartRate")
+        }
     }
 
     public var userLTHR: Int {
-        didSet { defaults.set(userLTHR, forKey: "userLTHR") }
+        didSet {
+            if userLTHR < 1 {
+                userLTHR = 1
+                return
+            }
+            defaults.set(userLTHR, forKey: "userLTHR")
+        }
     }
 
     public var altitudeOverride: Double? {
@@ -50,11 +68,23 @@ public class SettingsManager: SettingsProvider {
     }
 
     public var userWeight: Double {
-        didSet { defaults.set(userWeight, forKey: "userWeight") }
+        didSet {
+            if userWeight < 1.0 {
+                userWeight = 1.0
+                return
+            }
+            defaults.set(userWeight, forKey: "userWeight")
+        }
     }
 
     public var ftpAltitude: Double {
-        didSet { defaults.set(ftpAltitude, forKey: "ftpAltitude") }
+        didSet {
+            if ftpAltitude < 0.0 {
+                ftpAltitude = 0.0
+                return
+            }
+            defaults.set(ftpAltitude, forKey: "ftpAltitude")
+        }
     }
 
     public var metricsSettings: MetricsSettings {
