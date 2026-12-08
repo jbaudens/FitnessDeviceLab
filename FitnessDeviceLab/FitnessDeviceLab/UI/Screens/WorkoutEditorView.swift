@@ -150,9 +150,7 @@ struct WorkoutEditorView: View {
     private var inspectorSection: some View {
         @Bindable var vm = viewModel
         
-        if !vm.selectedStepIDs.isEmpty {
-            let firstID = vm.selectedStepIDs.first!
-            
+        if let firstID = vm.selectedStepIDs.first {
             StepInspector(
                 step: Binding<WorkoutStep?>(
                     get: { 

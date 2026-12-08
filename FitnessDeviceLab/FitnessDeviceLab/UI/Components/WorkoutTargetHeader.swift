@@ -51,7 +51,10 @@ struct WorkoutTargetHeader: View {
                             .font(.system(size: 12, weight: .black, design: .monospaced))
                             .foregroundColor(.primary)
                         
-                        ProgressView(value: min(1.0, workoutManager.workoutElapsedTime / workout.totalDuration))
+                        let progress = workout.totalDuration > 0
+                            ? min(1.0, max(0.0, workoutManager.workoutElapsedTime / workout.totalDuration))
+                            : 0.0
+                        ProgressView(value: progress)
                             .tint(.blue)
                             .frame(width: 100)
                             .scaleEffect(x: 1, y: 0.5)

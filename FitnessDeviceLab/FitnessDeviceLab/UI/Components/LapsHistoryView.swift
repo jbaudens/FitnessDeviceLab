@@ -104,8 +104,8 @@ struct LapSummaryColumn: View {
     let color: Color
     
     var body: some View {
-        let points = recorder.trackpoints.filter { 
-            $0.time >= lap.startTime && (lap.endTime == nil || $0.time < lap.endTime!)
+        let points = recorder.trackpoints.filter { point in
+            point.time >= lap.startTime && (lap.endTime.map { point.time < $0 } ?? true)
         }
         let (m, _) = DataFieldEngine.calculate(from: points, settings: settings.metricsSettings)
         

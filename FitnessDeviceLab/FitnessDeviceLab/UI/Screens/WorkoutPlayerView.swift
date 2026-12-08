@@ -216,8 +216,8 @@ struct WorkoutPlayerView: View {
         subtitle: "Used for primary display & stats",
         color: .blue,
         recorder: recorder,
-        hrSensors: [HeartRateSensor(peripheral: peripheral)!],
-        pwrSensors: [PowerSensor(peripheral: peripheral)!],
+        hrSensors: [HeartRateSensor(peripheral: peripheral)].compactMap { $0 },
+        pwrSensors: [PowerSensor(peripheral: peripheral)].compactMap { $0 },
         cadSensors: []
     )
     .padding()

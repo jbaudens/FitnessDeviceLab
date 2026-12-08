@@ -156,7 +156,7 @@ public final class WorkoutAssistantCoordinator {
             
             if let changes = args["changes"] as? [String: Any], !indices.isEmpty {
                 for index in indices {
-                    guard index < viewModel.steps.count else { continue }
+                    guard index >= 0 && index < viewModel.steps.count else { continue }
                     var step = viewModel.steps[index]
                     if let dur = asDouble(changes["duration"]) { step.duration = dur }
                     if let pwr = asDouble(changes["targetPowerPercent"]) { step.targetPowerPercent = pwr }
@@ -176,11 +176,9 @@ public final class WorkoutAssistantCoordinator {
             let indices = rawIndices.compactMap { asInt($0) }
             
             if !indices.isEmpty {
-                let sortedIndices = indices.sorted(by: >)
-                for index in sortedIndices {
-                    if index < viewModel.steps.count {
-                        viewModel.steps.remove(at: index)
-                    }
+                let uniqueSortedIndices = Set(indices).filter { $0 >= 0 && $0 < viewModel.steps.count }.sorted(by: >)
+                for index in uniqueSortedIndices {
+                    viewModel.steps.remove(at: index)
                 }
             } else {
                 print("Error: remove_steps missing indices")
@@ -190,12 +188,13 @@ public final class WorkoutAssistantCoordinator {
             if let start = asInt(args["start"]), 
                let end = asInt(args["end"]), 
                let repeats = asInt(args["repeats"]) {
-                guard start >= 0, end < viewModel.steps.count, start <= end else { 
-                    print("Error: duplicate_block indices out of range: \(start)-\(end) (count: \(viewModel.steps.count))")
+                guard start >= 0, end < viewModel.steps.count, start <= end, repeats > 0 else { 
+                    print("Error: duplicate_block invalid range or repeats: \(start)-\(end), repeats: \(repeats) (count: \(viewModel.steps.count))")
                     return 
                 }
+                let cappedRepeats = min(repeats, 50)
                 let block = Array(viewModel.steps[start...end])
-                for _ in 0..<repeats {
+                for _ in 0..<cappedRepeats {
                     let copies = block.map { original in
                         WorkoutStep(
                             duration: original.duration,

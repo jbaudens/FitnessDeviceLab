@@ -198,7 +198,9 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
         case Self.firmwareRevisionUUID:
             self.firmwareRevision = String(data: data, encoding: .utf8)
         case Self.batteryLevelUUID:
-            self.batteryLevel = Int(data[0])
+            if let level = data.first {
+                self.batteryLevel = Int(level)
+            }
         default:
             break
         }

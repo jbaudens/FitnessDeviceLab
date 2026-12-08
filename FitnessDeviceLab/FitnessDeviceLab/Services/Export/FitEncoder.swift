@@ -145,8 +145,10 @@ class FitEncoder {
             if !lapPoints.isEmpty {
                 let pwrSamples = lapPoints.compactMap { $0.power }
                 if !pwrSamples.isEmpty {
-                    try? lapMesg.setAvgPower(UInt16(pwrSamples.reduce(0, +) / pwrSamples.count))
-                    try? lapMesg.setMaxPower(UInt16(pwrSamples.max() ?? 0))
+                    let avgPower = pwrSamples.reduce(0, +) / pwrSamples.count
+                    let maxPower = pwrSamples.max() ?? 0
+                    try? lapMesg.setAvgPower(UInt16(max(0, min(65535, avgPower))))
+                    try? lapMesg.setMaxPower(UInt16(max(0, min(65535, maxPower))))
                 }
                 
                 let lrSamples = lapPoints.compactMap { $0.powerBalance }

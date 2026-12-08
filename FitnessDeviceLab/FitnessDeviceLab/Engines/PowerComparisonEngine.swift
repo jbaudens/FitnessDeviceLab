@@ -27,7 +27,10 @@ public struct DetectedInterval: Identifiable {
     public let avgPowerB: Double
     
     public var delta: Double { avgPowerA - avgPowerB }
-    public var percentDelta: Double { (delta / avgPowerB) * 100.0 }
+    public var percentDelta: Double {
+        guard avgPowerB > 0 else { return 0 }
+        return (delta / avgPowerB) * 100.0
+    }
     public var intensity: Int { Int(avgPowerB) }
 }
 
@@ -46,19 +49,25 @@ public struct ComparisonSummary {
 public class PowerComparisonEngine {
     
     public static func alignAndCompare(pointsA: [Trackpoint], pointsB: [Trackpoint]) -> [ComparisonPoint] {
-        guard let startA = pointsA.first?.time, let startB = pointsB.first?.time,
-              let endA = pointsA.last?.time, let endB = pointsB.last?.time else {
+        let sortedA = pointsA.sorted { $0.time < $1.time }
+        let sortedB = pointsB.sorted { $0.time < $1.time }
+        
+        guard let startA = sortedA.first?.time, let startB = sortedB.first?.time,
+              let endA = sortedA.last?.time, let endB = sortedB.last?.time else {
             return []
         }
         
         let startTime = max(startA, startB)
         let endTime = min(endA, endB)
+        guard startTime <= endTime else { return [] }
         
         var comparisonPoints: [ComparisonPoint] = []
+        var cursorA = 0
+        var cursorB = 0
         var currentTime = startTime
         while currentTime <= endTime {
-            let pA = findClosestPower(at: currentTime, in: pointsA)
-            let pB = findClosestPower(at: currentTime, in: pointsB)
+            let pA = findClosestPower(at: currentTime, in: sortedA, cursor: &cursorA)
+            let pB = findClosestPower(at: currentTime, in: sortedB, cursor: &cursorB)
             
             let elapsed = currentTime.timeIntervalSince(startTime)
             comparisonPoints.append(ComparisonPoint(timestamp: currentTime, elapsedSeconds: elapsed, powerA: pA, powerB: pB))
@@ -111,6 +120,7 @@ public class PowerComparisonEngine {
     public static func detectIntervals(in points: [ComparisonPoint]) -> [DetectedInterval] {
         let windowSize = 5
         let minDuration: TimeInterval = 15.0
+        guard points.count >= windowSize else { return [] }
         
         var intervals: [DetectedInterval] = []
         var currentStart: ComparisonPoint?
@@ -121,8 +131,14 @@ public class PowerComparisonEngine {
             let duration = end.elapsedSeconds - start.elapsedSeconds
             if duration >= minDuration {
                 let intervalPoints = points.filter { $0.elapsedSeconds >= start.elapsedSeconds && $0.elapsedSeconds <= end.elapsedSeconds }
-                let avgA = intervalPoints.compactMap { Double($0.powerA ?? 0) }.reduce(0, +) / Double(intervalPoints.count)
-                let avgB = intervalPoints.compactMap { Double($0.powerB ?? 0) }.reduce(0, +) / Double(intervalPoints.count)
+                guard !intervalPoints.isEmpty else { return }
+                
+                let powerAValues = intervalPoints.compactMap { $0.powerA }.map(Double.init)
+                let powerBValues = intervalPoints.compactMap { $0.powerB }.map(Double.init)
+                guard !powerAValues.isEmpty || !powerBValues.isEmpty else { return }
+                
+                let avgA = powerAValues.isEmpty ? 0.0 : powerAValues.reduce(0, +) / Double(powerAValues.count)
+                let avgB = powerBValues.isEmpty ? 0.0 : powerBValues.reduce(0, +) / Double(powerBValues.count)
                 
                 intervals.append(DetectedInterval(
                     startSeconds: start.elapsedSeconds,
@@ -134,13 +150,14 @@ public class PowerComparisonEngine {
             }
         }
         
-        for i in 0..<(points.count - windowSize) {
-            let slice = points[i..<i+windowSize]
-            let avgPower = slice.compactMap { Double($0.powerB ?? 0) }.reduce(0, +) / Double(windowSize)
+        for i in 0...(points.count - windowSize) {
+            let slice = points[i..<(i + windowSize)]
+            let validSlicePower = slice.compactMap { $0.powerB }.map(Double.init)
+            let avgPower = validSlicePower.isEmpty ? 0.0 : validSlicePower.reduce(0, +) / Double(validSlicePower.count)
             
             if let base = currentBasePower {
                 let powerDiff = abs(avgPower - base)
-                let percentDiff = powerDiff / base
+                let percentDiff = base > 0 ? (powerDiff / base) : 0.0
                 
                 if powerDiff > 30 || percentDiff > 0.15 {
                     finalizeInterval(end: points[i])
@@ -160,12 +177,36 @@ public class PowerComparisonEngine {
         return intervals
     }
     
-    private static func findClosestPower(at time: Date, in points: [Trackpoint]) -> Int? {
+    private static func findClosestPower(at time: Date, in points: [Trackpoint], cursor: inout Int) -> Int? {
+        guard !points.isEmpty else { return nil }
         let threshold: TimeInterval = 2.0
-        let closest = points.first { abs($0.time.timeIntervalSince(time)) < 0.5 }
-        if let p = closest?.power { return p }
         
-        let lastKnown = points.last { $0.time <= time && time.timeIntervalSince($0.time) < threshold }
-        return lastKnown?.power
+        // Advance cursor to the first point within the 2-second lookback window
+        while cursor < points.count && time.timeIntervalSince(points[cursor].time) >= threshold {
+            cursor += 1
+        }
+        
+        // 1. Prefer the first point within +/- 0.5s of target time
+        var idx = cursor
+        while idx < points.count && points[idx].time.timeIntervalSince(time) < 0.5 {
+            if abs(points[idx].time.timeIntervalSince(time)) < 0.5 {
+                if let power = points[idx].power {
+                    return power
+                }
+                break
+            }
+            idx += 1
+        }
+        
+        // 2. Fallback to the most recent point <= time within threshold
+        var lastKnownPower: Int?
+        var scan = cursor
+        while scan < points.count && points[scan].time <= time {
+            if time.timeIntervalSince(points[scan].time) < threshold {
+                lastKnownPower = points[scan].power
+            }
+            scan += 1
+        }
+        return lastKnownPower
     }
 }

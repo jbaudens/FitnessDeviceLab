@@ -37,9 +37,9 @@ struct WorkoutGraphView: View {
             GeometryReader { geometry in
                 let width = geometry.size.width
                 let height = geometry.size.height
-                let totalDuration = workout.totalDuration
-                let ftp = userFTP
-                let lthr = userLTHR
+                let totalDuration = max(1.0, workout.totalDuration)
+                let ftp = max(1.0, userFTP)
+                let lthr = max(1.0, userLTHR)
                 let workoutScale = scale
                 
                 // Calculate max value in absolute units (Watts or BPM)
@@ -47,7 +47,9 @@ struct WorkoutGraphView: View {
                     if let hrPct = step.targetHeartRatePercent {
                         return hrPct * Double(lthr) * workoutScale
                     } else {
-                        return (step.targetPowerPercent ?? 0.0) * ftp * workoutScale
+                        let startPct = step.targetPowerPercent ?? 0.0
+                        let endPct = step.endTargetPowerPercent ?? startPct
+                        return max(startPct, endPct) * ftp * workoutScale
                     }
                 }.max() ?? ftp
                 
@@ -57,7 +59,7 @@ struct WorkoutGraphView: View {
                 
                 // Final domain max (capped power scaling at 1.5 * FTP if no high target exists)
                 let maxPossiblePower = max(maxActualPower, ftp * 1.5)
-                let maxValue = max(maxTargetValue, min(maxPossiblePower, max(maxActualPower, maxActualHR))) * 1.1
+                let maxValue = max(1.0, max(maxTargetValue, min(maxPossiblePower, max(maxActualPower, maxActualHR))) * 1.1)
                 
                 ZStack(alignment: .bottomLeading) {
                     // Background grid lines and labels
@@ -104,9 +106,7 @@ struct WorkoutGraphView: View {
                         ForEach(workout.steps) { step in
                             let stepWidth = (CGFloat(step.duration) / CGFloat(totalDuration)) * (width - CGFloat(workout.steps.count))
                             
-                            let isHR = step.targetHeartRatePercent != nil
-                            let startVal = isHR ? (step.targetHeartRatePercent! * Double(lthr)) : ((step.targetPowerPercent ?? 0.0) * ftp)
-                            let endVal = isHR ? (step.targetHeartRatePercent! * Double(lthr)) : ((step.endTargetPowerPercent ?? step.targetPowerPercent ?? 0.0) * ftp)
+                            let (startVal, endVal, avgPercent) = stepDisplayValues(step: step, ftp: ftp, lthr: lthr, scale: workoutScale)
                             
                             RampShape(startRelativeHeight: startVal * workoutScale / maxValue,
                                       endRelativeHeight: endVal * workoutScale / maxValue)
@@ -114,7 +114,6 @@ struct WorkoutGraphView: View {
                                 .frame(width: max(2, stepWidth), height: height)
                                 .overlay(alignment: .bottom) {
                                     if stepWidth > 30 {
-                                        let avgPercent = (isHR ? step.targetHeartRatePercent! : ((step.targetPowerPercent ?? 0.0) + (step.endTargetPowerPercent ?? step.targetPowerPercent ?? 0.0)) / 2.0) * workoutScale
                                         Text("\(Int(round(avgPercent * 100)))%")
                                             .font(.system(size: 8, weight: .black, design: .monospaced))
                                             .foregroundColor(color(for: step, scale: workoutScale).opacity(0.8))
@@ -149,6 +148,16 @@ struct WorkoutGraphView: View {
                 }
             }
         }
+    }
+    
+    private func stepDisplayValues(step: WorkoutStep, ftp: Double, lthr: Double, scale: Double) -> (start: Double, end: Double, avgPercent: Double) {
+        if let hrPct = step.targetHeartRatePercent {
+            let hrVal = hrPct * lthr
+            return (hrVal, hrVal, hrPct * scale)
+        }
+        let startPct = step.targetPowerPercent ?? 0.0
+        let endPct = step.endTargetPowerPercent ?? startPct
+        return (startPct * ftp, endPct * ftp, ((startPct + endPct) / 2.0) * scale)
     }
     
     private func color(for step: WorkoutStep, scale: Double) -> Color {

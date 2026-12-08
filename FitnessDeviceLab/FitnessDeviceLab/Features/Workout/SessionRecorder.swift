@@ -84,7 +84,9 @@ public class SessionRecorder {
             )
             let startTime = trackpoints.first?.time ?? Date()
             let filename = FileNameGenerator.generate(metadata: metadata, startTime: startTime, extension: "fit")
-            let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            guard let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                throw AppError.export(.failedToGenerate("Unable to locate documents directory."))
+            }
             let fileURL = documentsURL.appendingPathComponent(filename)
             
             try fitData.write(to: fileURL, options: .atomic)

@@ -115,7 +115,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     var onUpdate: (() -> Void)?
     var onError: ((AppError.BluetoothError) -> Void)?
     
-    private var centralManager: CBCentralManager!
+    private var centralManager: CBCentralManager?
     private var pendingScan = false
     
     private let serviceUUIDs = [
@@ -125,11 +125,13 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     
     override init() {
         super.init()
-        self.centralManager = CBCentralManager(delegate: self, queue: .main)
-        self.state = centralManager.state
+        let manager = CBCentralManager(delegate: self, queue: .main)
+        self.centralManager = manager
+        self.state = manager.state
     }
     
     func startScanning() {
+        guard let centralManager else { return }
         if centralManager.state == .poweredOn {
             peripherals.removeAll { !$0.isConnected }
             isScanning = true
@@ -141,7 +143,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     }
     
     func stopScanning() {
-        centralManager.stopScan()
+        centralManager?.stopScan()
         isScanning = false
         pendingScan = false
         onUpdate?()
@@ -149,14 +151,14 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     
     func connect(peripheral: any SensorPeripheral) {
         if let disc = peripheral as? DiscoveredPeripheral {
-            centralManager.connect(disc.peripheral, options: nil)
+            centralManager?.connect(disc.peripheral, options: nil)
         }
     }
     
     func disconnect(peripheral: any SensorPeripheral) {
         if let disc = peripheral as? DiscoveredPeripheral {
             disc.expectedDisconnect = true
-            centralManager.cancelPeripheralConnection(disc.peripheral)
+            centralManager?.cancelPeripheralConnection(disc.peripheral)
         }
     }
     

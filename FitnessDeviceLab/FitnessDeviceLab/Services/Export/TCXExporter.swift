@@ -14,13 +14,13 @@ public class TCXExporter {
     /// - Returns: URL of the generated TCX file.
     public func encode(metadata: ExportMetadata, trackpoints: [Trackpoint], userWeight: Double) throws -> URL {
         print("TCXExporter: Encoding \(trackpoints.count) points for \(metadata.workoutName)")
-        guard !trackpoints.isEmpty else {
+        guard let firstPoint = trackpoints.first, let lastPoint = trackpoints.last else {
             throw AppError.export(.noDataToExport)
         }
         
         let formatter = ISO8601DateFormatter()
-        let startTimeStr = formatter.string(from: trackpoints.first!.time)
-        let totalTime = trackpoints.last!.time.timeIntervalSince(trackpoints.first!.time)
+        let startTimeStr = formatter.string(from: firstPoint.time)
+        let totalTime = lastPoint.time.timeIntervalSince(firstPoint.time)
         let totalWeight = userWeight + Constants.Physics.defaultBikeWeight // Bike weight offset
         
         var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -88,8 +88,10 @@ public class TCXExporter {
         xml += "  </Activities>\n"
         xml += "</TrainingCenterDatabase>"
         
-        let filename = FileNameGenerator.generate(metadata: metadata, startTime: trackpoints.first!.time, extension: "tcx")
-        let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let filename = FileNameGenerator.generate(metadata: metadata, startTime: firstPoint.time, extension: "tcx")
+        guard let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            throw AppError.export(.failedToGenerate("Unable to locate documents directory."))
+        }
         let fileURL = documentsURL.appendingPathComponent(filename)
         
         do {
