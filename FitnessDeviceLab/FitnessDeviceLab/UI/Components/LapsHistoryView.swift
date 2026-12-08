@@ -103,11 +103,19 @@ struct LapSummaryColumn: View {
     let recorder: SessionRecorder
     let color: Color
     
-    var body: some View {
-        let points = recorder.trackpoints.filter { point in
-            point.time >= lap.startTime && (lap.endTime.map { point.time < $0 } ?? true)
+    @State private var cachedCompletedMetrics: AggregatedMetrics?
+    private static let computationActor = ComputationActor()
+    
+    private var displayedMetrics: AggregatedMetrics {
+        if lap.endTime == nil {
+            // Active lap: read O(1) incremental + ComputationActor metrics directly
+            return recorder.engine.currentLapMetrics
         }
-        let (m, _) = DataFieldEngine.calculate(from: points, settings: settings.metricsSettings)
+        return cachedCompletedMetrics ?? AggregatedMetrics()
+    }
+    
+    var body: some View {
+        let m = displayedMetrics
         
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
@@ -140,6 +148,16 @@ struct LapSummaryColumn: View {
                 }
             }
             .font(.system(size: 12, weight: .medium, design: .rounded))
+        }
+        .task(id: lap.endTime) {
+            guard let endTime = lap.endTime else { return }
+            let points = recorder.trackpoints.filter { point in
+                point.time >= lap.startTime && point.time < endTime
+            }
+            let metricsSettings = settings.metricsSettings
+            let computed = await Self.computationActor.calculateLapMetrics(points: points, metricsSettings: metricsSettings)
+            guard !Task.isCancelled else { return }
+            cachedCompletedMetrics = computed
         }
     }
 }

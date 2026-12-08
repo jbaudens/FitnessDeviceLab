@@ -17,14 +17,28 @@ public class LocationManager: NSObject, LocationProvider, CLLocationManagerDeleg
     
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let location = locations.last {
-            // On Mac Mini or devices without proper hardware, location.altitude often returns 0.0 with high verticalAccuracy.
-            // We only use the value if it's non-zero, allowing the system to fall back to the user's manual setting.
-            if location.altitude != 0.0 {
+            // CoreLocation indicates invalid altitude via negative verticalAccuracy (sea level 0.0m is valid when verticalAccuracy >= 0).
+            if location.verticalAccuracy >= 0 {
                 currentAltitude = location.altitude
             } else {
                 currentAltitude = nil
             }
         }
+    }
+    
+    public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        #if os(macOS)
+        if manager.authorizationStatus == .authorizedAlways {
+            manager.startUpdatingLocation()
+        }
+        #else
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.startUpdatingLocation()
+        default:
+            break
+        }
+        #endif
     }
     
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

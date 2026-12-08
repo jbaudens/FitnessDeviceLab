@@ -8,21 +8,37 @@ struct InteractionCockpit: View {
     private var isRegular: Bool { horizontalSizeClass == .regular }
     
     var body: some View {
-        HStack(spacing: 16) {
-            // 1. Mode Selection
-            modePicker
-            
-            Divider().frame(height: 32)
-            
-            // 2. Incremental Adjustments
-            adjustmentGroup
-            
-            Spacer()
-            
-            Divider().frame(height: 32)
-            
-            // 3. Primary Session Controls
-            sessionControls
+        Group {
+            if isRegular {
+                HStack(spacing: 16) {
+                    // 1. Mode Selection
+                    modePicker
+                    
+                    Divider().frame(height: 32)
+                    
+                    // 2. Incremental Adjustments
+                    adjustmentGroup
+                    
+                    Spacer()
+                    
+                    Divider().frame(height: 32)
+                    
+                    // 3. Primary Session Controls
+                    sessionControls
+                }
+            } else {
+                VStack(spacing: 10) {
+                    HStack(spacing: 12) {
+                        modePicker
+                        Spacer(minLength: 4)
+                        adjustmentGroup
+                    }
+                    
+                    Divider()
+                    
+                    sessionControls
+                }
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -119,8 +135,7 @@ struct InteractionCockpit: View {
             if !workoutManager.isRecording {
                 // Cancel
                 Button(action: {
-                    workoutManager.isLoaded = false
-                    workoutManager.isRecording = false
+                    workoutManager.cancelSession()
                 }) {
                     circularControl(icon: "xmark", color: .gray)
                 }

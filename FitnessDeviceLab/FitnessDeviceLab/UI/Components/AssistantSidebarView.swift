@@ -88,9 +88,7 @@ struct AssistantSidebarView: View {
                 HStack(spacing: 8) {
                     TextField("Ask the coach...", text: $inputText)
                         .textFieldStyle(.roundedBorder)
-                        #if os(macOS)
                         .onSubmit { sendMessage() }
-                        #endif
                     
                     Button {
                         sendMessage()
@@ -108,7 +106,8 @@ struct AssistantSidebarView: View {
     }
     
     private func sendMessage() {
-        let text = inputText
+        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !coordinator.isGenerating else { return }
         inputText = ""
         Task {
             await coordinator.sendUserMessage(text)

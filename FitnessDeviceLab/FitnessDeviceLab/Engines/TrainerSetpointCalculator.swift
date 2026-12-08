@@ -43,10 +43,9 @@ public class TrainerSetpointCalculator {
     private var filteredHR: Double?
     private var activeHRTarget: Double? // Used to detect if target changed and reset PID
     
-    // PID Coefficients (Optimized for Incremental/Velocity form)
+    // PI Coefficients (Optimized for Incremental/Velocity form)
     private let Kp = 0.15  // Proportional: Reacts to change in error
     private let Ki = 0.01  // Integral: Handles the slow "crawl" to match HR
-    private let Kd = 0.05  // Derivative: Dampens oscillations
     private let hrEmaAlpha = 0.2
     
     public init() {}
@@ -57,6 +56,12 @@ public class TrainerSetpointCalculator {
         lastUpdate = nil
         filteredHR = nil
         activeHRTarget = nil
+    }
+    
+    /// Resets timing and derivative state across pauses without discarding the current control wattage.
+    public func resetTiming() {
+        lastUpdate = nil
+        lastError = 0
     }
     
     public func calculateManualHR(targetHR: Double, currentHR: Int?, ftp: Double) -> Int? {
@@ -82,7 +87,8 @@ public class TrainerSetpointCalculator {
         }
         
         let now = Date()
-        let dt = lastUpdate.map { now.timeIntervalSince($0) } ?? 1.0
+        let rawDt = lastUpdate.map { now.timeIntervalSince($0) } ?? 1.0
+        let dt = min(max(rawDt, 0.1), 5.0)
         lastUpdate = now
         
         // 1. Determine the "Goal" Strategy
@@ -158,7 +164,7 @@ public class TrainerSetpointCalculator {
         if let next = input.nextStep {
             let timeRemaining = input.currentStep.duration - input.timeInStep
             
-            if timeRemaining <= input.lookaheadSeconds {
+            if input.lookaheadSeconds > 0 && timeRemaining <= input.lookaheadSeconds {
                 // Determine what the next step's starting power will be
                 let nextStartPower: Double
                 if let nextHRPercent = next.targetHeartRatePercent {
@@ -168,7 +174,7 @@ public class TrainerSetpointCalculator {
                 }
                 
                 // Blend from current strategy to next step's start over the lookahead window
-                let blendFactor = 1.0 - (timeRemaining / input.lookaheadSeconds)
+                let blendFactor = min(1.0, max(0.0, 1.0 - (timeRemaining / input.lookaheadSeconds)))
                 commandedWatts = strategyWatts + (nextStartPower - strategyWatts) * blendFactor
             }
         }

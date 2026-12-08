@@ -24,7 +24,7 @@ struct ContentView: View {
         }
         .alert(
             item: Binding(
-                get: { errorManager.currentError.map { IdentifiableError(error: $0) } },
+                get: { errorManager.currentError.map { IdentifiableError(id: errorManager.currentErrorID, error: $0) } },
                 set: { _ in errorManager.dismiss() }
             )
         ) { wrapper in
@@ -36,8 +36,15 @@ struct ContentView: View {
         }
     }
 
+    private var compactTabSelection: Binding<AppTab> {
+        Binding(
+            get: { navigationManager.selectedTab ?? .devices },
+            set: { navigationManager.selectedTab = $0 }
+        )
+    }
+
     private var tabRoot: some View {
-        TabView(selection: $navigationManager.selectedTab) {
+        TabView(selection: compactTabSelection) {
             // Tab 1: Devices
             NavigationStack {
                 DevicesTabView(viewModel: devicesViewModel)
@@ -137,6 +144,11 @@ struct ContentView: View {
                         userFTP: settingsManager.userFTP,
                         userLTHR: Double(settingsManager.userLTHR),
                         onSelect: { selected in
+                            if workoutManager.isRecording {
+                                errorManager.report(.workout(.failedToStart("Stop the active workout before selecting a different workout.")))
+                                navigationManager.selectedTab = .workout
+                                return
+                            }
                             workoutManager.selectedWorkout = selected
                             navigationManager.selectedTab = .workout
                         },
@@ -147,7 +159,21 @@ struct ContentView: View {
                     )
                 case .editor(let workoutID):
                     let workout = workoutID.flatMap { id in WorkoutRepository.shared.allWorkouts.first(where: { $0.id == id }) }
-                    WorkoutEditorView(viewModel: WorkoutEditorViewModel(workout: workout), settings: settingsManager)
+                    WorkoutEditorView(
+                        workout: workout,
+                        settings: settingsManager,
+                        onSaved: { saved in
+                            if workoutManager.selectedWorkout?.id == saved.id && !workoutManager.isRecording {
+                                workoutManager.selectedWorkout = saved
+                            }
+                        },
+                        onDeleted: { deletedID in
+                            if workoutManager.selectedWorkout?.id == deletedID && !workoutManager.isRecording {
+                                workoutManager.selectedWorkout = nil
+                            }
+                            navigationManager.libraryPath = NavigationPath()
+                        }
+                    )
                 }
             }
         }
@@ -156,7 +182,7 @@ struct ContentView: View {
 
 /// A wrapper to make AppError Identifiable for .alert(item:)
 struct IdentifiableError: Identifiable {
-    let id = UUID()
+    let id: UUID
     let error: AppError
 }
 

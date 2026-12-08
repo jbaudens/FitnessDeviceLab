@@ -15,11 +15,11 @@ struct WorkoutTargetHeader: View {
             HStack(alignment: .center) {
                 // Time in Interval
                 if let step = workoutManager.currentWorkoutStep {
-                    let isFinished = workoutManager.currentTargetPower == nil && workoutManager.currentTargetHR == nil && workoutManager.isRecording
+                    let isFinished = workoutManager.isRecording && workout.totalDuration > 0 && workoutManager.workoutElapsedTime >= workout.totalDuration
                     
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .lastTextBaseline, spacing: 4) {
-                            let remainingTime = step.duration - workoutManager.timeInStep
+                            let remainingTime = max(0, step.duration - workoutManager.timeInStep)
                             let isCountdown = remainingTime > 0 && remainingTime <= 5.0 && !isFinished
                             
                             Text(isFinished ? "0:00" : formatDuration(remainingTime))
@@ -69,8 +69,17 @@ struct WorkoutTargetHeader: View {
                     Spacer()
                     
                     // Target Power / HR
+                    let displayTargetHR = workoutManager.currentTargetHR ?? step.targetHeartRatePercent.map {
+                        Int(round($0 * workoutManager.workoutDifficultyScale * Double(workoutManager.settings.userLTHR)))
+                    }
+                    let displayTargetPower = workoutManager.currentTargetPower ?? (
+                        step.targetHeartRatePercent == nil
+                            ? step.powerAt(time: workoutManager.timeInStep).map { Int(round($0 * workoutManager.workoutDifficultyScale * workoutManager.settings.userFTP)) }
+                            : nil
+                    )
+                    
                     HStack(spacing: 16) {
-                        if let targetHR = workoutManager.currentTargetHR {
+                        if let targetHR = displayTargetHR {
                             VStack(alignment: .trailing, spacing: 0) {
                                 let scale = workoutManager.workoutDifficultyScale
                                 let currentIntensity = (workoutManager.currentWorkoutStep?.targetHeartRatePercent ?? 0) * scale
@@ -93,7 +102,7 @@ struct WorkoutTargetHeader: View {
                                         .foregroundColor(.secondary)
                                 }
                             }
-                        } else if let targetWatts = workoutManager.currentTargetPower {
+                        } else if let targetWatts = displayTargetPower {
                             VStack(alignment: .trailing, spacing: 0) {
                                 let scale = workoutManager.workoutDifficultyScale
                                 let currentIntensity = (workoutManager.currentWorkoutStep?.powerAt(time: workoutManager.timeInStep) ?? 0) * scale
@@ -123,17 +132,18 @@ struct WorkoutTargetHeader: View {
             if workoutManager.currentStepIndex < workout.steps.count - 1 {
                 let nextStep = workout.steps[workoutManager.currentStepIndex + 1]
                 let scale = workoutManager.workoutDifficultyScale
+                let nextDurationText = formatStepDuration(nextStep.duration)
                 
                 HStack {
                     Spacer()
                     if let hrPct = nextStep.targetHeartRatePercent {
                         let nextHR = Int(round(hrPct * scale * Double(workoutManager.settings.userLTHR)))
-                        Text("Next: \(nextHR)bpm (\(Int(round(hrPct * scale * 100)))%) for \(Int(nextStep.duration / 60))m")
+                        Text("Next: \(nextHR)bpm (\(Int(round(hrPct * scale * 100)))%) for \(nextDurationText)")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundColor(.secondary)
                     } else {
                         let nextWatts = Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * workoutManager.settings.userFTP))
-                        Text("Next: \(nextWatts)W (\(Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * 100)))%) for \(Int(nextStep.duration / 60))m")
+                        Text("Next: \(nextWatts)W (\(Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * 100)))%) for \(nextDurationText)")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundColor(.secondary)
                     }
@@ -143,8 +153,22 @@ struct WorkoutTargetHeader: View {
     }
     
     func formatDuration(_ interval: TimeInterval) -> String {
-        let mins = Int(interval) / 60
-        let secs = Int(interval) % 60
+        let clamped = max(0, Int(interval))
+        let mins = clamped / 60
+        let secs = clamped % 60
         return String(format: "%02d:%02d", mins, secs)
+    }
+    
+    func formatStepDuration(_ interval: TimeInterval) -> String {
+        let totalSeconds = max(0, Int(round(interval)))
+        let mins = totalSeconds / 60
+        let secs = totalSeconds % 60
+        if mins == 0 {
+            return "\(secs)s"
+        } else if secs == 0 {
+            return "\(mins)m"
+        } else {
+            return "\(mins)m \(secs)s"
+        }
     }
 }

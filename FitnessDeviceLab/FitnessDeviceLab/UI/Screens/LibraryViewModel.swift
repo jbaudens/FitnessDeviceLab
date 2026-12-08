@@ -90,6 +90,10 @@ public class LibraryViewModel {
     }
     
     public func selectWorkout(_ workout: StructuredWorkout) {
+        guard !workoutManager.isRecording else {
+            navigationManager.selectedTab = .workout
+            return
+        }
         workoutManager.selectedWorkout = workout
         navigationManager.selectedTab = .workout
     }
