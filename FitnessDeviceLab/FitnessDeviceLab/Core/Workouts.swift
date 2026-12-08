@@ -118,7 +118,7 @@ public struct DefaultWorkouts {
         description: "30 min aerobic validation test.",
         steps: [
             WorkoutStep(duration: 300, targetPowerPercent: 0.50, type: .warmup),
-            WorkoutStep(duration: 120, targetPowerPercent: 0.70, type: .work),
+            WorkoutStep(duration: 1200, targetPowerPercent: 0.70, type: .work),
             WorkoutStep(duration: 300, targetPowerPercent: 0.40, type: .cooldown)
         ]
     )

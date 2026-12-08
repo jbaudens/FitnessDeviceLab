@@ -33,52 +33,11 @@ final class FitnessDeviceLabUITests: XCTestCase {
         takeScreenshot(name: "1_Devices_Tab")
 
         // 2. Library Tab
-        let libraryTab = app.buttons["Library"]
-        let tabLibrary = app.descendants(matching: .any).matching(identifier: "tab_library").firstMatch
-        
-        if libraryTab.exists && libraryTab.isHittable {
-            libraryTab.tap()
-        } else if tabLibrary.exists && tabLibrary.isHittable {
-            tabLibrary.tap()
-        } else {
-            // Check for Sidebar toggle on iPad/Mac if hidden
-            let sidebarButton = app.buttons["Sidebar"]
-            if sidebarButton.exists {
-                sidebarButton.tap()
-            }
-            
-            if tabLibrary.waitForExistence(timeout: 2) {
-                tabLibrary.tap()
-            } else if app.staticTexts["Library"].exists {
-                app.staticTexts["Library"].firstMatch.tap()
-            } else {
-                XCTFail("Could not find Library tab")
-            }
-        }
+        navigateToTab(name: "Library", identifier: "tab_library")
         takeScreenshot(name: "2_Library_Tab")
 
         // 3. Workout Tab (Setup)
-        let workoutTab = app.buttons["Workout"]
-        let tabWorkout = app.descendants(matching: .any).matching(identifier: "tab_workout").firstMatch
-        
-        if workoutTab.exists && workoutTab.isHittable {
-            workoutTab.tap()
-        } else if tabWorkout.exists && tabWorkout.isHittable {
-            tabWorkout.tap()
-        } else {
-            let sidebarButton = app.buttons["Sidebar"]
-            if sidebarButton.exists {
-                sidebarButton.tap()
-            }
-            
-            if tabWorkout.waitForExistence(timeout: 2) {
-                tabWorkout.tap()
-            } else if app.staticTexts["Workout"].exists {
-                app.staticTexts["Workout"].firstMatch.tap()
-            } else {
-                XCTFail("Could not find Workout tab")
-            }
-        }
+        navigateToTab(name: "Workout", identifier: "tab_workout")
 
         // Wait for setup screen
         XCTAssertTrue(app.staticTexts["Workout Setup"].waitForExistence(timeout: 5))
@@ -142,18 +101,49 @@ final class FitnessDeviceLabUITests: XCTestCase {
         takeScreenshot(name: "4_Active_Workout_LabMode")
         
         // 5. Settings Tab
-        let settingsTab = app.buttons["Settings"]
-        if settingsTab.exists {
-            settingsTab.tap()
-        } else {
-            // Check for Sidebar on iPad/Mac
-            let sidebarButton = app.buttons["Sidebar"]
-            if sidebarButton.exists {
-                sidebarButton.tap()
-            }
-            app.staticTexts["Settings"].firstMatch.tap()
-        }
+        navigateToTab(name: "Settings", identifier: "tab_settings")
         takeScreenshot(name: "5_Settings_Tab")
+    }
+
+    @MainActor
+    private func navigateToTab(name: String, identifier: String) {
+        let namedButton = app.buttons[name]
+        let identifiedElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        let namedText = app.staticTexts[name].firstMatch
+
+        if namedButton.exists && namedButton.isHittable {
+            namedButton.tap()
+            return
+        }
+        if identifiedElement.exists && identifiedElement.isHittable {
+            identifiedElement.tap()
+            return
+        }
+
+        // Reveal hidden NavigationSplitView sidebar on iPad/Mac
+        let sidebarToggleCandidates = [
+            app.buttons["ToggleSidebar"],
+            app.buttons["Show Sidebar"],
+            app.buttons["Sidebar"],
+            app.buttons["Lab Dashboard"],
+            app.navigationBars.buttons.element(boundBy: 0)
+        ]
+        for candidate in sidebarToggleCandidates {
+            if candidate.exists && candidate.isHittable {
+                candidate.tap()
+                break
+            }
+        }
+
+        if identifiedElement.waitForExistence(timeout: 3) && identifiedElement.isHittable {
+            identifiedElement.tap()
+        } else if namedButton.waitForExistence(timeout: 2) && namedButton.isHittable {
+            namedButton.tap()
+        } else if namedText.waitForExistence(timeout: 2) {
+            namedText.tap()
+        } else {
+            XCTFail("Could not find \(name) tab")
+        }
     }
 
     private func takeScreenshot(name: String) {

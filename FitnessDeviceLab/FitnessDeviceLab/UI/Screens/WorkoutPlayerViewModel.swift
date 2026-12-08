@@ -28,8 +28,8 @@ public class WorkoutPlayerViewModel {
         self.workoutManager = workoutManager
         self.bluetoothManager = bluetoothManager
         self.settings = settings
-        self.recorderA = SessionRecorder(settings: settings)
-        self.recorderB = SessionRecorder(settings: settings)
+        self.recorderA = workoutManager.recorderA
+        self.recorderB = workoutManager.recorderB
         
         setupDownsampling()
     }
