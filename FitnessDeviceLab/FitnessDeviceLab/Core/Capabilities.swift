@@ -73,7 +73,8 @@ public class CadenceSensor: CadenceProviding, Hashable {
     public var isConnected: Bool { peripheral.isConnected }
     
     public init?(peripheral: any SensorPeripheral) {
-        guard peripheral.capabilities.contains(.cyclingPower) || 
+        guard peripheral.capabilities.contains(.cadence) ||
+              peripheral.capabilities.contains(.cyclingPower) ||
               peripheral.capabilities.contains(.fitnessMachine) ||
               peripheral.cadence != nil else { return nil }
         self.peripheral = peripheral

@@ -1,0 +1,311 @@
+import Testing
+import Foundation
+@testable import FitnessDeviceLab
+
+@MainActor
+struct BluetoothAndFTMSTests {
+    
+    // MARK: - SensorDataParser
+    
+    @Test func testCyclingPowerWithAccumulatedTorqueParsesCadence() {
+        // Flags: Bit 2 (0x0004) Accumulated Torque Present (2 bytes uint16)
+        //      + Bit 5 (0x0020) Crank Revolution Data Present (4 bytes)
+        let data = Data([
+            0x24, 0x00, // Flags: 0x0024
+            0xFA, 0x00, // Instantaneous Power: 250W
+            0x10, 0x00, // Accumulated Torque (2 bytes per GATT CPS spec)
+            0x02, 0x00, // Cumulative Crank Revolutions: 2
+            0x00, 0x04  // Last Crank Event Time: 1024 (1.0s)
+        ])
+        
+        let result = SensorDataParser.parseCyclingPower(data: data, lastCrankRevs: 1, lastCrankTime: 0)
+        #expect(result.power == 250)
+        #expect(result.cadence == 60)
+        #expect(result.crankRevs == 2)
+        #expect(result.crankTime == 1024)
+    }
+    
+    @Test func testCyclingPowerNegativeSignedPowerFiltered() {
+        // CPS 0x2A63 Instantaneous Power is signed SInt16; -50W (0xFFCE) must not decode as 65486W.
+        let negativeBits = UInt16(bitPattern: Int16(-50))
+        let negativeData = Data([
+            0x00, 0x00,
+            UInt8(negativeBits & 0xFF), UInt8((negativeBits >> 8) & 0xFF)
+        ])
+        let negativeResult = SensorDataParser.parseCyclingPower(data: negativeData, lastCrankRevs: nil, lastCrankTime: nil)
+        #expect(negativeResult.power == nil)
+        
+        let zeroData = Data([0x00, 0x00, 0x00, 0x00])
+        let zeroResult = SensorDataParser.parseCyclingPower(data: zeroData, lastCrankRevs: nil, lastCrankTime: nil)
+        #expect(zeroResult.power == 0)
+        
+        let positiveData = Data([0x00, 0x00, 0xFA, 0x00])
+        let positiveResult = SensorDataParser.parseCyclingPower(data: positiveData, lastCrankRevs: nil, lastCrankTime: nil)
+        #expect(positiveResult.power == 250)
+    }
+    
+    @Test func testHeartRateTruncatedUInt16ReturnsNil() {
+        // Flags 0x01 indicates 16-bit HR (needs at least 3 bytes), but only 2 bytes are present.
+        let truncated = Data([0x01, 0x4B])
+        let truncatedResult = SensorDataParser.parseHeartRate(data: truncated)
+        #expect(truncatedResult.hr == nil)
+        #expect(truncatedResult.rrIntervals.isEmpty)
+        
+        // Valid 16-bit HR: 0x0110 = 272 bpm
+        let valid16 = Data([0x01, 0x10, 0x01])
+        let validResult = SensorDataParser.parseHeartRate(data: valid16)
+        #expect(validResult.hr == 272)
+    }
+    
+    // MARK: - PowerMeterHandler Coasting Timeout
+    
+    @Test func testPowerMeterHandlerCoastingDropsCadenceToZeroForCPS() {
+        let handler = PowerMeterHandler()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        
+        // Packet 1: baseline crank state (1 rev, time 1024)
+        let p1 = Data([0x20, 0x00, 0xC8, 0x00, 0x01, 0x00, 0x00, 0x04])
+        let r1 = handler.processCyclingPower(data: p1, now: t0)
+        #expect(r1.power == 200)
+        #expect(r1.cadence == nil)
+        
+        // Packet 2 (+1s): 2 revs, time 2048 -> 60 RPM
+        let p2 = Data([0x20, 0x00, 0xC8, 0x00, 0x02, 0x00, 0x00, 0x08])
+        let r2 = handler.processCyclingPower(data: p2, now: t0.addingTimeInterval(1.0))
+        #expect(r2.cadence == 60)
+        
+        // Rider stops pedaling: sensor repeats identical crank revs & crank event time
+        let r3 = handler.processCyclingPower(data: p2, now: t0.addingTimeInterval(2.0))
+        #expect(r3.cadence == nil) // 1s elapsed < 3s coasting timeout
+        
+        let r4 = handler.processCyclingPower(data: p2, now: t0.addingTimeInterval(3.5))
+        #expect(r4.cadence == nil) // 2.5s elapsed < 3s coasting timeout
+        
+        let r5 = handler.processCyclingPower(data: p2, now: t0.addingTimeInterval(4.0))
+        #expect(r5.cadence == 0) // 3.0s elapsed -> coasting detected
+        
+        // After reset(), stale crank tracking is cleared
+        handler.reset()
+        let r6 = handler.processCyclingPower(data: p2, now: t0.addingTimeInterval(5.0))
+        #expect(r6.cadence == nil)
+    }
+    
+    @Test func testPowerMeterHandlerCoastingDropsCadenceToZeroForCSC() {
+        let handler = PowerMeterHandler()
+        let t0 = Date(timeIntervalSince1970: 2_000)
+        
+        // Flags 0x02: Crank Revolution Data Present
+        let p1 = Data([0x02, 0x01, 0x00, 0x00, 0x04])
+        #expect(handler.processCSC(data: p1, now: t0) == nil)
+        
+        let p2 = Data([0x02, 0x02, 0x00, 0x00, 0x08])
+        #expect(handler.processCSC(data: p2, now: t0.addingTimeInterval(1.0)) == 60)
+        
+        // Unchanged crank packet before timeout
+        #expect(handler.processCSC(data: p2, now: t0.addingTimeInterval(2.5)) == nil)
+        
+        // Unchanged crank packet at 3.0s coasting threshold
+        #expect(handler.processCSC(data: p2, now: t0.addingTimeInterval(4.0)) == 0)
+    }
+    
+    // MARK: - HeartRateHandler RR Buffering
+    
+    @Test func testHeartRateHandlerAppendsAndCapsRRIntervals() {
+        let handler = HeartRateHandler()
+        var hr: Int? = nil
+        var rrBuffer: [Double] = []
+        
+        // Packet 1: 75 bpm, 1 RR interval (1024 -> 1.0s)
+        let packet1 = Data([0x10, 0x4B, 0x00, 0x04])
+        handler.applyMeasurement(data: packet1, heartRate: &hr, rrBuffer: &rrBuffer)
+        #expect(hr == 75)
+        #expect(rrBuffer.count == 1)
+        
+        // Packet 2: 76 bpm, 2 RR intervals (512 -> 0.5s, 768 -> 0.75s) — must append, not overwrite
+        let packet2 = Data([0x10, 0x4C, 0x00, 0x02, 0x00, 0x03])
+        handler.applyMeasurement(data: packet2, heartRate: &hr, rrBuffer: &rrBuffer)
+        #expect(hr == 76)
+        #expect(rrBuffer.count == 3)
+        #expect(abs(rrBuffer[0] - 1.0) < 0.001)
+        #expect(abs(rrBuffer[1] - 0.5) < 0.001)
+        #expect(abs(rrBuffer[2] - 0.75) < 0.001)
+        
+        // Truncated 16-bit packet must preserve last valid HR
+        let malformed = Data([0x01, 0x50])
+        handler.applyMeasurement(data: malformed, heartRate: &hr, rrBuffer: &rrBuffer)
+        #expect(hr == 76)
+        
+        // Flooding packets without draining must cap at maxBufferedRRIntervals
+        for i in 1...40 {
+            let rrTicks = UInt16(500 + i)
+            let p = Data([0x10, 0x50, UInt8(rrTicks & 0xFF), UInt8((rrTicks >> 8) & 0xFF)])
+            handler.applyMeasurement(data: p, heartRate: &hr, rrBuffer: &rrBuffer)
+        }
+        #expect(rrBuffer.count == handler.maxBufferedRRIntervals)
+        let expectedLast = Double(540) / Constants.BLE.bleTimeResolution
+        #expect(abs((rrBuffer.last ?? 0) - expectedLast) < 0.001)
+    }
+    
+    // MARK: - Capabilities
+    
+    @Test func testCadenceSensorAcceptsDedicatedCSCCapabilityBeforeFirstReading() {
+        let cscOnly = MockTrainer()
+        cscOnly.capabilities = [.cadence]
+        cscOnly.cadence = nil
+        
+        let sensor = CadenceSensor(peripheral: cscOnly)
+        #expect(sensor != nil)
+        #expect(sensor?.id == cscOnly.id)
+        
+        let hrOnly = MockTrainer()
+        hrOnly.capabilities = [.heartRate]
+        hrOnly.cadence = nil
+        #expect(CadenceSensor(peripheral: hrOnly) == nil)
+    }
+    
+    // MARK: - FTMSHandler Features, State, and Stages SB20 Payload Regression
+    
+    @Test func testFTMSParseFeaturesMatchesFTMSv1Table44() {
+        let handler = FTMSHandler()
+        
+        // Helper to build an 8-byte 0x2ACC Fitness Machine Feature payload
+        func featurePacket(targetFeatures: UInt32) -> Data {
+            Data([
+                0x00, 0x00, 0x00, 0x00,
+                UInt8(targetFeatures & 0xFF),
+                UInt8((targetFeatures >> 8) & 0xFF),
+                UInt8((targetFeatures >> 16) & 0xFF),
+                UInt8((targetFeatures >> 24) & 0xFF)
+            ])
+        }
+        
+        // Stages SB20-style flags: Resistance (0x0004) + Power (0x0008) + Simulation (0x2000)
+        handler.parseFeatures(data: featurePacket(targetFeatures: 0x200C))
+        #expect(handler.supportsResistanceControl == true)
+        #expect(handler.supportsPowerControl == true)
+        #expect(handler.supportsSimulationControl == true)
+        
+        // Power + Simulation trainer without Inclination bit (0x0002) or Resistance (0x0004)
+        handler.parseFeatures(data: featurePacket(targetFeatures: 0x2008))
+        #expect(handler.supportsResistanceControl == false)
+        #expect(handler.supportsPowerControl == true)
+        #expect(handler.supportsSimulationControl == true)
+        
+        // Resistance-only trainer (Bit 2 = 0x0004)
+        handler.parseFeatures(data: featurePacket(targetFeatures: 0x0004))
+        #expect(handler.supportsResistanceControl == true)
+        #expect(handler.supportsPowerControl == false)
+        #expect(handler.supportsSimulationControl == false)
+        
+        // Speed (Bit 0) + Inclination (Bit 1) only — must NOT set resistance, power, or simulation
+        handler.parseFeatures(data: featurePacket(targetFeatures: 0x0003))
+        #expect(handler.supportsResistanceControl == false)
+        #expect(handler.supportsPowerControl == false)
+        #expect(handler.supportsSimulationControl == false)
+    }
+    
+    @Test func testFTMSStagesSB20PayloadEncodingRegression() {
+        let handler = FTMSHandler()
+        
+        // OpCode 0x05 (Set Target Power): [0x05, low, high] little-endian watts
+        #expect(handler.encodeTargetPower(250) == Data([0x05, 0xFA, 0x00]))
+        #expect(handler.encodeTargetPower(-10) == Data([0x05, 0x00, 0x00]))
+        #expect(handler.encodeTargetPower(5000) == Data([0x05, 0xA0, 0x0F])) // Clamped at 4000W
+        
+        // OpCode 0x04 (Set Target Resistance Level): 3-byte Stages SB20 payload
+        // Default range 0...100 -> 50% scales to 50.0 -> Int16(500) = 0x01F4 -> [0x04, 0xF4, 0x01]
+        #expect(handler.encodeResistanceLevel(50.0) == Data([0x04, 0xF4, 0x01]))
+        #expect(handler.encodeResistanceLevel(0.0) == Data([0x04, 0x00, 0x00]))
+        #expect(handler.encodeResistanceLevel(100.0) == Data([0x04, 0xE8, 0x03])) // 1000 = 0x03E8
+        
+        // With parsed 0x2AD6 Supported Resistance Level Range (-10.0 to 100.0, step 0.1)
+        let minRaw = UInt16(bitPattern: Int16(-100)) // -10.0
+        let maxRaw = UInt16(bitPattern: Int16(1000)) // 100.0
+        let incRaw = UInt16(1) // 0.1
+        let rangePacket = Data([
+            UInt8(minRaw & 0xFF), UInt8((minRaw >> 8) & 0xFF),
+            UInt8(maxRaw & 0xFF), UInt8((maxRaw >> 8) & 0xFF),
+            UInt8(incRaw & 0xFF), UInt8((incRaw >> 8) & 0xFF)
+        ])
+        handler.parseResistanceRange(data: rangePacket)
+        #expect(abs(handler.minResistance - (-10.0)) < 0.001)
+        #expect(abs(handler.maxResistance - 100.0) < 0.001)
+        #expect(abs(handler.resistanceIncrement - 0.1) < 0.001)
+        
+        // At 0%, scaledLevel = -10.0 -> Int16(-100) = 0xFF9C -> [0x04, 0x9C, 0xFF]
+        #expect(handler.encodeResistanceLevel(0.0) == Data([0x04, 0x9C, 0xFF]))
+    }
+    
+    @Test func testFTMSPendingQueueMutuallyExclusiveAndResetControlState() {
+        let handler = FTMSHandler()
+        
+        handler.queuePendingPower(220)
+        #expect(handler.pendingPower == 220)
+        #expect(handler.pendingResistance == nil)
+        
+        // Switching to resistance while handshake is pending clears pending power
+        handler.queuePendingResistance(35.0)
+        #expect(handler.pendingResistance == 35.0)
+        #expect(handler.pendingPower == nil)
+        
+        // Switching back to power clears pending resistance
+        handler.queuePendingPower(180)
+        #expect(handler.pendingPower == 180)
+        #expect(handler.pendingResistance == nil)
+        
+        handler.isControlRequested = true
+        handler.isMachineStarted = true
+        handler.controlRetryCount = 2
+        
+        handler.resetControlState()
+        #expect(handler.isControlRequested == false)
+        #expect(handler.isMachineStarted == false)
+        #expect(handler.pendingPower == nil)
+        #expect(handler.pendingResistance == nil)
+        #expect(handler.controlRetryCount == 0)
+    }
+    
+    // MARK: - BluetoothManager Scan Pruning & Simulation Lifecycle
+    
+    @Test func testRealBluetoothDriverScanPreservesConnectedAndPendingPeripherals() {
+        let driver = RealBluetoothDriver()
+        
+        let connected = MockTrainer()
+        connected.isConnected = true
+        
+        let connecting = MockTrainer()
+        connecting.isConnected = false
+        
+        let staleDisconnected = MockTrainer()
+        staleDisconnected.isConnected = false
+        
+        driver.peripherals = [connected, connecting, staleDisconnected]
+        driver.pendingConnectionIDs.insert(connecting.id)
+        
+        driver.pruneUnconnectedPeripherals()
+        
+        let remainingIDs = Set(driver.peripherals.map(\.id))
+        #expect(remainingIDs.contains(connected.id))
+        #expect(remainingIDs.contains(connecting.id))
+        #expect(!remainingIDs.contains(staleDisconnected.id))
+    }
+    
+    @Test func testRemoveSimulatedDeviceDisconnectsAndRemoves() {
+        let settings = MockSettingsProvider()
+        let errorManager = ErrorManager()
+        let manager = BluetoothManager(settings: settings, errorManager: errorManager)
+        
+        manager.addSimulatedDevice(name: "Sim Bike")
+        guard let sim = manager.peripherals.first as? SimulatedPeripheral else {
+            Issue.record("Expected simulated peripheral to be added")
+            return
+        }
+        
+        manager.connect(peripheral: sim)
+        #expect(sim.isConnected == true)
+        
+        manager.removeSimulatedDevice(id: sim.id)
+        #expect(sim.isConnected == false)
+        #expect(!manager.peripherals.contains(where: { $0.id == sim.id }))
+    }
+}

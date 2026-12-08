@@ -43,12 +43,6 @@ public class DiscoveredPeripheral: NSObject, Identifiable, SensorPeripheral {
     public var cadence: Int?
     public var batteryLevel: Int?
     
-    // Internal state for diff-based cadence calculation
-    public var lastCrankRevs: Int?
-    public var lastCrankTime: Int?
-    public var lastCSCRevs: Int?
-    public var lastCSCTime: Int?
-    
     public var powerBalance: Double? // 0.0 to 100.0% (Left)
     
     // Capabilities
@@ -83,6 +77,19 @@ public class DiscoveredPeripheral: NSObject, Identifiable, SensorPeripheral {
         self.rssi = rssi
         super.init()
         self.peripheral.delegate = self
+    }
+    
+    /// Clears transient live telemetry and FTMS/power handler state after disconnection
+    /// so stale readings are not displayed and reconnections cleanly re-acquire FTMS control.
+    public func resetOnDisconnect() {
+        heartRate = nil
+        cyclingPower = nil
+        cadence = nil
+        powerBalance = nil
+        latestRRIntervals.removeAll()
+        controlPointCharacteristic = nil
+        ftmsHandler.resetControlState()
+        powerHandler.reset()
     }
 }
 
@@ -198,7 +205,9 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
         case Self.firmwareRevisionUUID:
             self.firmwareRevision = String(data: data, encoding: .utf8)
         case Self.batteryLevelUUID:
-            self.batteryLevel = Int(data[0])
+            if let level = data.first {
+                self.batteryLevel = Int(level)
+            }
         default:
             break
         }

@@ -44,6 +44,7 @@ public class SimulatedPeripheral: NSObject, SensorPeripheral, HeartRateProviding
     }
 
     public func startSimulation() {
+        simulationTask?.cancel()
         // Start a new structured concurrency loop isolated to @MainActor
         simulationTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -58,6 +59,11 @@ public class SimulatedPeripheral: NSObject, SensorPeripheral, HeartRateProviding
                 }
             }
         }
+    }
+    
+    public func stopSimulation() {
+        simulationTask?.cancel()
+        simulationTask = nil
     }
 
     private func updateValues() {
