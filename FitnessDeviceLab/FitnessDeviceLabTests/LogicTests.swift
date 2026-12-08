@@ -146,17 +146,25 @@ struct LogicTests {
     }
     
     @Test func testIndoorBikeDataNegativePowerArtifact() async throws {
-        // Some trainers send negative power during coasting due to SInt16 wrap bugs
-        // Ensure we filter it to 0 or nil
-        let flags: UInt16 = 0x0040 // Instantaneous Power present, Speed missing
-        let power: Int16 = -50 // 0xFFCE
-        
-        let data = Data([
+        // Some trainers send negative power during coasting due to SInt16 wrap bugs.
+        // Bit 0 (0x0001) = More Data (Instantaneous Speed NOT present), Bit 6 (0x0040) = Instantaneous Power present.
+        let flags: UInt16 = 0x0041
+        let negativePower: Int16 = -50 // 0xFFCE
+        let negativeData = Data([
             UInt8(flags & 0xFF), UInt8((flags >> 8) & 0xFF),
-            UInt8(bitPattern: Int8(truncatingIfNeeded: power & 0xFF)), UInt8(bitPattern: Int8(truncatingIfNeeded: (power >> 8) & 0xFF))
+            UInt8(UInt16(bitPattern: negativePower) & 0xFF), UInt8((UInt16(bitPattern: negativePower) >> 8) & 0xFF)
         ])
         
-        let result = SensorDataParser.parseIndoorBikeData(data: data)
-        #expect(result.power == nil) // App ignores negative power artifacts
+        let negativeResult = SensorDataParser.parseIndoorBikeData(data: negativeData)
+        #expect(negativeResult.power == nil) // App ignores negative power artifacts
+        
+        // Verify the same flags layout decodes positive power properly (prevents truncation false-positives)
+        let positivePower: Int16 = 250
+        let positiveData = Data([
+            UInt8(flags & 0xFF), UInt8((flags >> 8) & 0xFF),
+            UInt8(UInt16(bitPattern: positivePower) & 0xFF), UInt8((UInt16(bitPattern: positivePower) >> 8) & 0xFF)
+        ])
+        let positiveResult = SensorDataParser.parseIndoorBikeData(data: positiveData)
+        #expect(positiveResult.power == 250)
     }
 }

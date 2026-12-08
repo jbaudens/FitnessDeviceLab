@@ -10,7 +10,8 @@ nonisolated public struct SensorDataParser {
         var hr: Int?
         var offset = 1
         
-        if isUInt16 && data.count > 2 {
+        if isUInt16 {
+            guard data.count > 2 else { return (nil, []) }
             hr = Int(data[1]) | (Int(data[2]) << 8)
             offset += 2
         } else {
@@ -39,9 +40,9 @@ nonisolated public struct SensorDataParser {
         guard data.count > 3 else { return (nil, nil, nil, lastCrankRevs, lastCrankTime) }
         
         let flags = UInt16(data[0]) | (UInt16(data[1]) << 8)
-        let powerLow = Int(data[2])
-        let powerHigh = Int(data[3])
-        let power = powerLow | (powerHigh << 8)
+        let rawPowerBits = UInt16(data[2]) | (UInt16(data[3]) << 8)
+        let signedPower = Int(Int16(bitPattern: rawPowerBits))
+        let power: Int? = signedPower >= 0 ? signedPower : nil
         
         var offset = 4
         var balance: Double? = nil
@@ -56,7 +57,7 @@ nonisolated public struct SensorDataParser {
             offset += 1
         }
         
-        if accumulatedTorquePresent { offset += 4 }
+        if accumulatedTorquePresent { offset += 2 }
         if wheelRevolutionDataPresent { offset += 6 }
         
         var cadence: Int? = nil

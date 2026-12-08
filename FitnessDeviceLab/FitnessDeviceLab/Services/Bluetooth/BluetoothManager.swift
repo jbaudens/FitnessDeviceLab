@@ -73,6 +73,10 @@ public class BluetoothManager: NSObject {
     }
     
     public func removeSimulatedDevice(id: UUID) {
+        for sim in simulatedPeripherals where sim.id == id {
+            sim.isConnected = false
+            sim.stopSimulation()
+        }
         simulatedPeripherals.removeAll { $0.id == id }
         refreshCombinedPeripherals()
     }
@@ -117,6 +121,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     
     private var centralManager: CBCentralManager?
     private var pendingScan = false
+    internal var pendingConnectionIDs: Set<UUID> = []
     
     private let serviceUUIDs = [
         CBUUID(string: "180D"), CBUUID(string: "1818"), 
@@ -130,10 +135,15 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
         self.state = manager.state
     }
     
+    /// Removes peripherals that are neither connected nor awaiting an in-flight/auto-reconnect connection.
+    internal func pruneUnconnectedPeripherals() {
+        peripherals.removeAll { !$0.isConnected && !pendingConnectionIDs.contains($0.id) }
+    }
+    
     func startScanning() {
         guard let centralManager else { return }
         if centralManager.state == .poweredOn {
-            peripherals.removeAll { !$0.isConnected }
+            pruneUnconnectedPeripherals()
             isScanning = true
             centralManager.scanForPeripherals(withServices: serviceUUIDs, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
             onUpdate?()
@@ -151,6 +161,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     
     func connect(peripheral: any SensorPeripheral) {
         if let disc = peripheral as? DiscoveredPeripheral {
+            pendingConnectionIDs.insert(disc.id)
             centralManager?.connect(disc.peripheral, options: nil)
         }
     }
@@ -158,6 +169,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     func disconnect(peripheral: any SensorPeripheral) {
         if let disc = peripheral as? DiscoveredPeripheral {
             disc.expectedDisconnect = true
+            pendingConnectionIDs.remove(disc.id)
             centralManager?.cancelPeripheralConnection(disc.peripheral)
         }
     }
@@ -171,6 +183,9 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
             pendingScan = false
         } else if state != .poweredOn {
             isScanning = false
+            if state == .poweredOff || state == .resetting {
+                pendingConnectionIDs.removeAll()
+            }
         }
         onUpdate?()
     }
@@ -203,6 +218,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     }
     
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        pendingConnectionIDs.remove(peripheral.identifier)
         if let discovered = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             discovered.isConnected = true
             discovered.expectedDisconnect = false
@@ -212,24 +228,28 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     }
     
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        pendingConnectionIDs.remove(peripheral.identifier)
         let name = peripheral.name ?? "Unknown Device"
         onError?(.connectionFailed(name))
         onUpdate?()
     }
     
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        pendingConnectionIDs.remove(peripheral.identifier)
         if let discovered = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             let wasConnected = discovered.isConnected
             let wasExpected = discovered.expectedDisconnect
             
             discovered.isConnected = false
             discovered.expectedDisconnect = false // Reset for future connections
+            discovered.resetOnDisconnect()
             
             if wasConnected && !wasExpected {
                 let name = peripheral.name ?? "Unknown Device"
                 onError?(.unexpectedDisconnect(name))
                 AudioServicesPlaySystemSound(1006)
                 // Attempt auto-reconnect only if it was unexpected
+                pendingConnectionIDs.insert(peripheral.identifier)
                 central.connect(peripheral, options: nil)
             }
         }
