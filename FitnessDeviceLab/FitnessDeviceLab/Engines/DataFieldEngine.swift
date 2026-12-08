@@ -141,6 +141,7 @@ public class DataFieldEngine {
     public var calculatedMetrics = AggregatedMetrics()
     public var currentLapMetrics = AggregatedMetrics()
     public var lapStartTime: Date? = nil
+    public var currentLapDuration: TimeInterval = 0
     
     // Incremental Calculation State (Session)
     private var totalPowerSum: Double = 0
@@ -149,6 +150,8 @@ public class DataFieldEngine {
     private var hrPointCount: Int = 0
     private var totalCadenceSum: Double = 0
     private var cadencePointCount: Int = 0
+    private var totalSpeedSum: Double = 0
+    private var speedPointCount: Int = 0
     private var totalDistance: Double = 0
     private var lastPoint: Trackpoint?
     
@@ -163,6 +166,8 @@ public class DataFieldEngine {
     private var lapHRCount: Int = 0
     private var lapCadenceSum: Double = 0
     private var lapCadenceCount: Int = 0
+    private var lapSpeedSum: Double = 0
+    private var lapSpeedCount: Int = 0
     private var lapDistance: Double = 0
     
     // State Tracking for throttling
@@ -178,20 +183,27 @@ public class DataFieldEngine {
     }
     
     /// Main entry point called every second.
-    public func updateMetrics(from trackpoints: [Trackpoint], latestPoint: Trackpoint?, lapStartTime: Date?) {
-        // If we have a new point (recording or just live), process it incrementally
+    public func updateMetrics(
+        from trackpoints: [Trackpoint],
+        latestPoint: Trackpoint?,
+        lapStartTime: Date?,
+        lapDuration: TimeInterval = 0,
+        isRecording: Bool = true
+    ) {
+        // If we have a new point (recording or live preview), update live metrics
+        // and only accumulate session/lap aggregates while actively recording.
         if let point = latestPoint {
-            processNewPoint(point, lapStartTime: lapStartTime)
+            processNewPoint(point, lapStartTime: lapStartTime, lapDuration: lapDuration, isRecording: isRecording)
         }
         
         // Complex metrics still need the full array but are throttled and backgrounded
-        if Date().timeIntervalSince(complexMetricsLastUpdate) >= complexMetricsThrottle {
+        if isRecording && Date().timeIntervalSince(complexMetricsLastUpdate) >= complexMetricsThrottle {
             complexMetricsLastUpdate = Date()
             launchComplexMetricsTask(trackpoints: trackpoints, lapStartTime: lapStartTime)
         }
     }
     
-    private func processNewPoint(_ point: Trackpoint, lapStartTime: Date?) {
+    private func processNewPoint(_ point: Trackpoint, lapStartTime: Date?, lapDuration: TimeInterval, isRecording: Bool) {
         // 1. Update Category 1 (Instant) & Altitude Ratios
         self.currentHR = point.hr
         self.currentCadence = point.cadence
@@ -206,20 +218,21 @@ public class DataFieldEngine {
         self.localFTP = (self.slFTP ?? 0) * currentRatio
         
         let totalWeight = settings.userWeight + Constants.Physics.defaultBikeWeight
-        let speed = PhysicsUtilities.estimateSpeed(power: Double(point.power ?? 0), totalWeight: totalWeight)
+        let speed = point.speed ?? PhysicsUtilities.estimateSpeed(power: Double(point.power ?? 0), totalWeight: totalWeight)
         self.currentSpeed = speed
         
         // Populate Live Power (Category 1)
         let instantPower = point.power ?? 0
         let slP = Double(instantPower) / currentRatio
         let homeP = slP * homeRatio
+        let weight = settings.userWeight
         
         self.liveStandard.instant = instantPower
-        self.liveStandard.wattsPerKg = Double(instantPower) / settings.userWeight
+        self.liveStandard.wattsPerKg = weight > 0 ? Double(instantPower) / weight : nil
         self.liveSeaLevel.instant = Int(round(slP))
-        self.liveSeaLevel.wattsPerKg = slP / settings.userWeight
+        self.liveSeaLevel.wattsPerKg = weight > 0 ? slP / weight : nil
         self.liveHome.instant = Int(round(homeP))
-        self.liveHome.wattsPerKg = homeP / settings.userWeight
+        self.liveHome.wattsPerKg = weight > 0 ? homeP / weight : nil
         
         // Populate Rolling Averages (O(1) window lookup)
         if let p = point.power {
@@ -244,32 +257,63 @@ public class DataFieldEngine {
             self.liveHome.power30s = self.liveSeaLevel.power30s.map { Int(round(Double($0) * homeRatio)) }
         }
         
-        // 2. Incremental Aggregates (O(1))
+        // Do not accumulate session or lap totals before recording starts or while paused
+        guard isRecording else { return }
         
-        // Distance
+        // 2. Detect lap boundary BEFORE accumulating distance so new-lap distance is never double-reset
+        if let lapStart = lapStartTime {
+            if self.lapStartTime != lapStart {
+                self.lapStartTime = lapStart
+                lapPowerSum = 0; lapPowerCount = 0
+                lapHRSum = 0; lapHRCount = 0
+                lapCadenceSum = 0; lapCadenceCount = 0
+                lapSpeedSum = 0; lapSpeedCount = 0
+                lapDistance = 0
+                currentLapMetrics = AggregatedMetrics()
+            }
+            self.currentLapDuration = lapDuration
+        } else {
+            self.lapStartTime = nil
+            self.currentLapDuration = 0
+            currentLapMetrics = AggregatedMetrics()
+        }
+        
+        // 3. Incremental Session Aggregates (O(1))
+        
+        // Distance & Speed
         if let lp = lastPoint {
             let dt = point.time.timeIntervalSince(lp.time)
             if dt > 0 && dt < 10 {
                 let dist = speed * dt
                 totalDistance += dist
-                if let lapStart = lapStartTime, point.time >= lapStart {
-                    // Check if lap just started
-                    if lp.time < lapStart {
-                        lapDistance = dist // Reset for new lap
-                    } else {
-                        lapDistance += dist
-                    }
+                if let lapStart = lapStartTime, point.time > lapStart {
+                    lapDistance += dist
                 }
             }
         }
         lastPoint = point
         
+        totalSpeedSum += speed
+        speedPointCount += 1
+        calculatedMetrics.speed.avg = totalSpeedSum / Double(speedPointCount)
+        calculatedMetrics.speed.max = max(calculatedMetrics.speed.max ?? 0, speed)
+        calculatedMetrics.speed.distance = totalDistance
+        
         // Session Power
         if let p = point.power {
             totalPowerSum += Double(p)
             powerPointCount += 1
-            calculatedMetrics.standard.maxPower = max(calculatedMetrics.standard.maxPower ?? 0, p)
-            calculatedMetrics.standard.minPower = min(calculatedMetrics.standard.minPower ?? Int.max, p)
+            let maxP = max(calculatedMetrics.standard.maxPower ?? 0, p)
+            let minP = min(calculatedMetrics.standard.minPower ?? Int.max, p)
+            calculatedMetrics.standard.maxPower = maxP
+            calculatedMetrics.standard.minPower = minP
+            
+            let slMaxP = Int(round(Double(maxP) / currentRatio))
+            let slMinP = Int(round(Double(minP) / currentRatio))
+            calculatedMetrics.seaLevel.maxPower = slMaxP
+            calculatedMetrics.seaLevel.minPower = slMinP
+            calculatedMetrics.home.maxPower = Int(round(Double(slMaxP) * homeRatio))
+            calculatedMetrics.home.minPower = Int(round(Double(slMinP) * homeRatio))
         }
         
         // Session HR
@@ -306,45 +350,51 @@ public class DataFieldEngine {
         if cadencePointCount > 0 {
             calculatedMetrics.cadence.avg = totalCadenceSum / Double(cadencePointCount)
         }
-        calculatedMetrics.speed.distance = totalDistance
         
-        // 3. Lap Aggregates
-        if let lapStart = lapStartTime {
-            // Reset lap accumulators if this is the first point of a new lap
-            if self.lapStartTime != lapStart {
-                self.lapStartTime = lapStart
-                lapPowerSum = 0; lapPowerCount = 0
-                lapHRSum = 0; lapHRCount = 0
-                lapCadenceSum = 0; lapCadenceCount = 0
-                lapDistance = 0
-                currentLapMetrics = AggregatedMetrics()
+        // 4. Lap Aggregates
+        if let lapStart = lapStartTime, point.time >= lapStart {
+            lapSpeedSum += speed
+            lapSpeedCount += 1
+            currentLapMetrics.speed.avg = lapSpeedSum / Double(lapSpeedCount)
+            currentLapMetrics.speed.max = max(currentLapMetrics.speed.max ?? 0, speed)
+            currentLapMetrics.speed.distance = lapDistance
+            
+            if let p = point.power {
+                lapPowerSum += Double(p)
+                lapPowerCount += 1
+                let lapMaxP = max(currentLapMetrics.standard.maxPower ?? 0, p)
+                let lapMinP = min(currentLapMetrics.standard.minPower ?? Int.max, p)
+                currentLapMetrics.standard.maxPower = lapMaxP
+                currentLapMetrics.standard.minPower = lapMinP
+                
+                let lapSlMax = Int(round(Double(lapMaxP) / currentRatio))
+                let lapSlMin = Int(round(Double(lapMinP) / currentRatio))
+                currentLapMetrics.seaLevel.maxPower = lapSlMax
+                currentLapMetrics.seaLevel.minPower = lapSlMin
+                currentLapMetrics.home.maxPower = Int(round(Double(lapSlMax) * homeRatio))
+                currentLapMetrics.home.minPower = Int(round(Double(lapSlMin) * homeRatio))
+            }
+            if let hr = point.hr {
+                lapHRSum += Double(hr)
+                lapHRCount += 1
+                currentLapMetrics.hr.max = max(currentLapMetrics.hr.max ?? 0, hr)
+                currentLapMetrics.hr.min = min(currentLapMetrics.hr.min ?? Int.max, hr)
+            }
+            if let cad = point.cadence {
+                lapCadenceSum += Double(cad)
+                lapCadenceCount += 1
+                currentLapMetrics.cadence.max = max(currentLapMetrics.cadence.max ?? 0, cad)
+                currentLapMetrics.cadence.min = min(currentLapMetrics.cadence.min ?? Int.max, cad)
             }
             
-            if point.time >= lapStart {
-                if let p = point.power {
-                    lapPowerSum += Double(p)
-                    lapPowerCount += 1
-                    currentLapMetrics.standard.maxPower = max(currentLapMetrics.standard.maxPower ?? 0, p)
-                }
-                if let hr = point.hr {
-                    lapHRSum += Double(hr)
-                    lapHRCount += 1
-                    currentLapMetrics.hr.max = max(currentLapMetrics.hr.max ?? 0, hr)
-                }
-                if let cad = point.cadence {
-                    lapCadenceSum += Double(cad)
-                    lapCadenceCount += 1
-                    currentLapMetrics.cadence.max = max(currentLapMetrics.cadence.max ?? 0, cad)
-                }
-                
-                if lapPowerCount > 0 { currentLapMetrics.standard.avgPower = lapPowerSum / Double(lapPowerCount) }
-                if lapHRCount > 0 { currentLapMetrics.hr.avg = lapHRSum / Double(lapHRCount) }
-                if lapCadenceCount > 0 { currentLapMetrics.cadence.avg = lapCadenceSum / Double(lapCadenceCount) }
-                currentLapMetrics.speed.distance = lapDistance
+            if lapPowerCount > 0 {
+                let lapAvg = lapPowerSum / Double(lapPowerCount)
+                currentLapMetrics.standard.avgPower = lapAvg
+                currentLapMetrics.seaLevel.avgPower = lapAvg / currentRatio
+                currentLapMetrics.home.avgPower = (currentLapMetrics.seaLevel.avgPower ?? 0) * homeRatio
             }
-        } else {
-            self.lapStartTime = nil
-            currentLapMetrics = AggregatedMetrics()
+            if lapHRCount > 0 { currentLapMetrics.hr.avg = lapHRSum / Double(lapHRCount) }
+            if lapCadenceCount > 0 { currentLapMetrics.cadence.avg = lapCadenceSum / Double(lapCadenceCount) }
         }
     }
     
@@ -398,16 +448,26 @@ public class DataFieldEngine {
         var m = AggregatedMetrics()
         var live = LiveMetrics()
         
-        // 1. Distance Estimation (Fast)
+        // 1. Speed & Distance Estimation (Fast)
         var totalDist: Double = 0
-        for i in 1..<trackpoints.count {
-            let speed = PhysicsUtilities.estimateSpeed(power: Double(trackpoints[i].power ?? 0), totalWeight: totalWeight)
-            let dt = trackpoints[i].time.timeIntervalSince(trackpoints[i-1].time)
-            if dt > 0 && dt < 10 {
-                totalDist += speed * dt
+        var activeDuration: TimeInterval = 0
+        var speedSum: Double = 0
+        var maxSpeed: Double = 0
+        for i in 0..<trackpoints.count {
+            let speed = trackpoints[i].speed ?? PhysicsUtilities.estimateSpeed(power: Double(trackpoints[i].power ?? 0), totalWeight: totalWeight)
+            speedSum += speed
+            maxSpeed = max(maxSpeed, speed)
+            if i > 0 {
+                let dt = trackpoints[i].time.timeIntervalSince(trackpoints[i-1].time)
+                if dt > 0 && dt < 10 {
+                    totalDist += speed * dt
+                    activeDuration += dt
+                }
             }
         }
         m.speed.distance = totalDist
+        m.speed.avg = speedSum / Double(trackpoints.count)
+        m.speed.max = maxSpeed
         
         // 2. Power Aggregates
         if !powerSamples.isEmpty {
@@ -445,31 +505,29 @@ public class DataFieldEngine {
                 live.home.power30s = live.seaLevel.power30s.map { Int(round(Double($0) * homeRatio)) }
                 
                 if powerSamples.count >= 30 {
-                    if let firstTime = trackpoints.first?.time, let lastTime = trackpoints.last?.time {
-                        let duration = lastTime.timeIntervalSince(firstTime)
-                        let stdNP = PowerMath.calculateNP(fromSamples: powerSamples.map { Double($0) })
-                        m.standard.normalizedPower = stdNP
-                        if let np = stdNP {
-                            let ifVal = PowerMath.calculateIF(np: np, ftp: localFTP)
-                            m.standard.intensityFactor = ifVal
-                            m.standard.tss = PowerMath.calculateTSS(durationSeconds: duration, np: np, ifValue: ifVal, ftp: localFTP)
-                        }
-                        
-                        let slNP = (stdNP ?? 0) / currentRatio
-                        m.seaLevel.normalizedPower = slNP
-                        if slNP > 0 {
-                            let ifVal = PowerMath.calculateIF(np: slNP, ftp: slFTPValue)
-                            m.seaLevel.intensityFactor = ifVal
-                            m.seaLevel.tss = PowerMath.calculateTSS(durationSeconds: duration, np: slNP, ifValue: ifVal, ftp: slFTPValue)
-                        }
-                        
-                        let homeNP = slNP * homeRatio
-                        m.home.normalizedPower = homeNP
-                        if homeNP > 0 {
-                            let ifVal = PowerMath.calculateIF(np: homeNP, ftp: userFTP)
-                            m.home.intensityFactor = ifVal
-                            m.home.tss = PowerMath.calculateTSS(durationSeconds: duration, np: homeNP, ifValue: ifVal, ftp: userFTP)
-                        }
+                    let duration = activeDuration > 0 ? activeDuration : Double(powerSamples.count)
+                    let stdNP = PowerMath.calculateNP(fromSamples: powerSamples.map { Double($0) })
+                    m.standard.normalizedPower = stdNP
+                    if let np = stdNP {
+                        let ifVal = PowerMath.calculateIF(np: np, ftp: localFTP)
+                        m.standard.intensityFactor = ifVal
+                        m.standard.tss = PowerMath.calculateTSS(durationSeconds: duration, np: np, ifValue: ifVal, ftp: localFTP)
+                    }
+                    
+                    let slNP = (stdNP ?? 0) / currentRatio
+                    m.seaLevel.normalizedPower = slNP
+                    if slNP > 0 {
+                        let ifVal = PowerMath.calculateIF(np: slNP, ftp: slFTPValue)
+                        m.seaLevel.intensityFactor = ifVal
+                        m.seaLevel.tss = PowerMath.calculateTSS(durationSeconds: duration, np: slNP, ifValue: ifVal, ftp: slFTPValue)
+                    }
+                    
+                    let homeNP = slNP * homeRatio
+                    m.home.normalizedPower = homeNP
+                    if homeNP > 0 {
+                        let ifVal = PowerMath.calculateIF(np: homeNP, ftp: userFTP)
+                        m.home.intensityFactor = ifVal
+                        m.home.tss = PowerMath.calculateTSS(durationSeconds: duration, np: homeNP, ifValue: ifVal, ftp: userFTP)
                     }
                 }
             }
@@ -495,10 +553,18 @@ public class DataFieldEngine {
     // MARK: - Helpers
     
     public func reset() {
+        calculationTask?.cancel()
+        calculationTask = nil
+        complexMetricsLastUpdate = .distantPast
+        
         calculatedMetrics = AggregatedMetrics()
         currentLapMetrics = AggregatedMetrics()
+        liveStandard = LivePowerMetrics()
+        liveSeaLevel = LivePowerMetrics()
+        liveHome = LivePowerMetrics()
         currentHR = nil
         currentCadence = nil
+        currentSpeed = nil
         powerBalance = nil
         hrvMetrics = HRVMetrics()
         
@@ -511,6 +577,7 @@ public class DataFieldEngine {
         totalPowerSum = 0; powerPointCount = 0
         totalHRSum = 0; hrPointCount = 0
         totalCadenceSum = 0; cadencePointCount = 0
+        totalSpeedSum = 0; speedPointCount = 0
         totalDistance = 0
         lastPoint = nil
         powerBuffer = []
@@ -519,8 +586,10 @@ public class DataFieldEngine {
         lapPowerSum = 0; lapPowerCount = 0
         lapHRSum = 0; lapHRCount = 0
         lapCadenceSum = 0; lapCadenceCount = 0
+        lapSpeedSum = 0; lapSpeedCount = 0
         lapDistance = 0
         lapStartTime = nil
+        currentLapDuration = 0
     }
     
     nonisolated public static func getAltitudeRatio(meters: Double) -> Double {

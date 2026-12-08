@@ -103,35 +103,57 @@ public struct HRVEngine {
     }
     
     nonisolated private static func correctArtifacts(_ rr: [Double], threshold: Double) -> [Double] {
-        guard rr.count > 5 else { return rr }
+        guard rr.count > 5 else { return rr.filter { $0 >= 0.3 && $0 <= 2.0 } }
         var result = [Double]()
+        result.reserveCapacity(rr.count)
         
         for i in 0..<rr.count {
             let val = rr[i]
             
-            // 1. Physiological range check (0.3s to 2.0s)
-            // (300ms to 2000ms -> 30bpm to 200bpm)
+            // 1. Physiological range check (0.3s to 2.0s -> 30bpm to 200bpm)
             if val < 0.3 || val > 2.0 { continue }
             
-            // 2. Local variance filter (window of 11)
+            // 2. Leave-one-out moving median + MAD filter (window of up to 10 neighbors)
+            // Excluding the candidate beat prevents an outlier from inflating its own tolerance.
             let start = max(0, i - 5)
             let end = min(rr.count, i + 6)
-            let window = Array(rr[start..<end])
+            var neighbors: [Double] = []
+            neighbors.reserveCapacity(end - start)
+            for j in start..<end where j != i {
+                let candidate = rr[j]
+                if candidate >= 0.3 && candidate <= 2.0 {
+                    neighbors.append(candidate)
+                }
+            }
             
-            // Calculate mean and standard deviation of the window
-            let count = Double(window.count)
-            let mean = window.reduce(0, +) / count
-            let variance = window.map { pow($0 - mean, 2) }.reduce(0, +) / count
-            let sd = sqrt(variance)
+            guard !neighbors.isEmpty else {
+                result.append(val)
+                continue
+            }
             
-            // 3. Dynamic threshold check: 3 standard deviations
-            // We use a small floor (20ms) for tolerance to avoid over-filtering very stable data
-            let tolerance = max(0.02, 3.0 * sd)
-            if abs(val - mean) <= tolerance {
+            let localMedian = median(of: neighbors)
+            let deviations = neighbors.map { abs($0 - localMedian) }
+            let mad = median(of: deviations)
+            let robustSigma = 1.4826 * mad
+            
+            // 3. Honor config.artifactCorrectionThreshold relative to local median,
+            // bounded below by a 20ms floor and robust local dispersion (3 * MAD-sigma).
+            let tolerance = max(0.02, max(localMedian * threshold, 3.0 * robustSigma))
+            if abs(val - localMedian) <= tolerance {
                 result.append(val)
             }
         }
         return result
+    }
+    
+    nonisolated private static func median(of values: [Double]) -> Double {
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        if sorted.count % 2 == 0 {
+            return (sorted[mid - 1] + sorted[mid]) / 2.0
+        } else {
+            return sorted[mid]
+        }
     }
     
     nonisolated private static func calculateDFAAlpha1(rrIntervals: [Double]) -> Double? {

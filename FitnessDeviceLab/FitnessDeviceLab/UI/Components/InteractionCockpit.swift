@@ -119,8 +119,7 @@ struct InteractionCockpit: View {
             if !workoutManager.isRecording {
                 // Cancel
                 Button(action: {
-                    workoutManager.isLoaded = false
-                    workoutManager.isRecording = false
+                    workoutManager.cancelSession()
                 }) {
                     circularControl(icon: "xmark", color: .gray)
                 }
