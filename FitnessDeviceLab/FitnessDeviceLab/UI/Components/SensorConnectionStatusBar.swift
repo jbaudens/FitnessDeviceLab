@@ -7,19 +7,19 @@ struct SensorConnectionStatusBar: View {
     
     var body: some View {
         HStack(spacing: 16) {
-            let hr = (recorderA.hrSource ?? recorderB.hrSource)
-            if hr != nil {
-                statusIcon(systemName: "heart.fill", isConnected: hr?.isConnected ?? false, color: .red)
+            let hrSensors = [recorderA.hrSource, recorderB.hrSource].compactMap { $0 }
+            if !hrSensors.isEmpty {
+                statusIcon(systemName: "heart.fill", isConnected: hrSensors.allSatisfy(\.isConnected), color: .red)
             }
             
-            let pwr = (recorderA.powerSource ?? recorderB.powerSource)
-            if pwr != nil {
-                statusIcon(systemName: "bolt.fill", isConnected: pwr?.isConnected ?? false, color: .orange)
+            let pwrSensors = [recorderA.powerSource, recorderB.powerSource].compactMap { $0 }
+            if !pwrSensors.isEmpty {
+                statusIcon(systemName: "bolt.fill", isConnected: pwrSensors.allSatisfy(\.isConnected), color: .orange)
             }
             
-            let cad = (recorderA.cadenceSource ?? recorderB.cadenceSource)
-            if cad != nil {
-                statusIcon(systemName: "bicycle", isConnected: cad?.isConnected ?? false, color: .blue)
+            let cadSensors = [recorderA.cadenceSource, recorderB.cadenceSource].compactMap { $0 }
+            if !cadSensors.isEmpty {
+                statusIcon(systemName: "bicycle", isConnected: cadSensors.allSatisfy(\.isConnected), color: .blue)
             }
             
             if let trainer = trainer {

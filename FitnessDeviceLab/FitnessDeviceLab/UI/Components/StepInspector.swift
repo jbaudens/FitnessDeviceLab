@@ -13,6 +13,7 @@ struct StepInspector: View {
     var onMoveRightGroup: () -> Void = {}
     
     @State private var localStep: WorkoutStep?
+    @State private var isRampEnabled: Bool = false
     
     var body: some View {
         VStack(spacing: 0) {
@@ -79,10 +80,10 @@ struct StepInspector: View {
                         // Intensity Control
                         let isHR = editingStep.targetHeartRatePercent != nil
                         inspectorSlider(
-                            title: editingStep.isRamp ? "START INTENSITY" : "INTENSITY",
+                            title: isRampEnabled && !isHR ? "START INTENSITY" : "INTENSITY",
                             subtitle: isHR ? "% of LTHR" : "% of FTP",
                             value: isHR ? targetHRPct : targetPct,
-                            range: 0.1...2.5,
+                            range: isHR ? 0.4...1.2 : 0.1...2.5,
                             step: 0.01,
                             color: editingStep.currentZone.color,
                             formatter: { "\(Int(round($0 * 100)))%" },
@@ -97,7 +98,7 @@ struct StepInspector: View {
                         )
                         
                         // End Intensity (Ramp only, Power only)
-                        if editingStep.isRamp && !isHR {
+                        if isRampEnabled && !isHR {
                             inspectorSlider(
                                 title: "END INTENSITY",
                                 subtitle: "% of FTP",
@@ -127,12 +128,18 @@ struct StepInspector: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .onChange(of: step, initial: true) { _, newValue in
+        .onChange(of: step, initial: true) { oldValue, newValue in
+            let didSwitchStep = oldValue?.id != newValue?.id
             localStep = newValue
+            if didSwitchStep {
+                isRampEnabled = newValue?.isRamp ?? false
+            } else if newValue?.isRamp == true {
+                isRampEnabled = true
+            }
         }
-        .animation(.spring(response: 0.3), value: step?.id ?? UUID())
+        .animation(.spring(response: 0.3), value: step?.id)
         .animation(.spring(response: 0.3), value: selectedIDs.count)
-        .animation(.spring(response: 0.3), value: localStep?.isRamp)
+        .animation(.spring(response: 0.3), value: isRampEnabled)
     }
     
     // MARK: - Components
@@ -219,11 +226,10 @@ struct StepInspector: View {
     
     private var targetPct: Binding<Double> {
         Binding(
-            get: { localStep?.targetPowerPercent ?? 0.0 },
+            get: { min(2.5, max(0.1, localStep?.targetPowerPercent ?? 0.5)) },
             set: { newValue in
-                let wasRamp = localStep?.isRamp ?? false
                 localStep?.targetPowerPercent = newValue
-                if !wasRamp {
+                if !isRampEnabled {
                     localStep?.endTargetPowerPercent = newValue
                 }
                 syncBack()
@@ -233,7 +239,7 @@ struct StepInspector: View {
 
     private var targetHRPct: Binding<Double> {
         Binding(
-            get: { localStep?.targetHeartRatePercent ?? 0.0 },
+            get: { min(1.2, max(0.4, localStep?.targetHeartRatePercent ?? 0.8)) },
             set: { 
                 localStep?.targetHeartRatePercent = $0
                 syncBack()
@@ -248,17 +254,19 @@ struct StepInspector: View {
             },
             set: { newMetric in
                 if newMetric == .heartRate {
-                    // Switch to HR: use current power or default to 0.7
-                    let currentVal = localStep?.targetPowerPercent ?? 0.7
+                    // Switch to HR: clamp into physiological LTHR range
+                    let currentVal = min(1.2, max(0.4, localStep?.targetPowerPercent ?? 0.8))
                     localStep?.targetHeartRatePercent = currentVal
                     localStep?.targetPowerPercent = nil
                     localStep?.endTargetPowerPercent = nil
+                    isRampEnabled = false
                 } else {
                     // Switch to Power: use current HR or default to 0.7
-                    let currentVal = localStep?.targetHeartRatePercent ?? 0.7
+                    let currentVal = min(2.5, max(0.1, localStep?.targetHeartRatePercent ?? 0.7))
                     localStep?.targetPowerPercent = currentVal
                     localStep?.endTargetPowerPercent = currentVal
                     localStep?.targetHeartRatePercent = nil
+                    isRampEnabled = false
                 }
                 syncBack()
             }
@@ -277,7 +285,7 @@ struct StepInspector: View {
     
     private var endTargetPct: Binding<Double> {
         Binding(
-            get: { localStep?.endTargetPowerPercent ?? localStep?.targetPowerPercent ?? 0.0 },
+            get: { min(2.5, max(0.1, localStep?.endTargetPowerPercent ?? localStep?.targetPowerPercent ?? 0.5)) },
             set: { 
                 localStep?.endTargetPowerPercent = $0
                 syncBack()
@@ -287,13 +295,16 @@ struct StepInspector: View {
     
     private var isRamp: Binding<Bool> {
         Binding(
-            get: { localStep?.isRamp ?? false },
-            set: { isRamp in
-                if !isRamp {
+            get: { isRampEnabled },
+            set: { enabled in
+                isRampEnabled = enabled
+                if !enabled {
                     localStep?.endTargetPowerPercent = localStep?.targetPowerPercent
                 } else {
-                    if localStep?.endTargetPowerPercent == localStep?.targetPowerPercent {
-                         localStep?.endTargetPowerPercent = (localStep?.targetPowerPercent ?? 0.7) + 0.1
+                    let start = localStep?.targetPowerPercent ?? 0.7
+                    if abs((localStep?.endTargetPowerPercent ?? start) - start) <= 0.001 {
+                        // Offset safely inside the 0.1...2.5 slider range
+                        localStep?.endTargetPowerPercent = start >= 2.4 ? max(0.1, start - 0.1) : min(2.5, start + 0.1)
                     }
                 }
                 syncBack()

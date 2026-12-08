@@ -37,36 +37,40 @@ struct WorkoutGraphView: View {
             GeometryReader { geometry in
                 let width = geometry.size.width
                 let height = geometry.size.height
-                let totalDuration = workout.totalDuration
-                let ftp = userFTP
-                let lthr = userLTHR
+                let totalDuration = max(1.0, workout.totalDuration)
+                let ftp = max(1.0, userFTP)
+                let lthr = max(1.0, userLTHR)
                 let workoutScale = scale
+                let isHROnlyWorkout = workout.hasHR && !workout.hasPower
                 
                 // Calculate max value in absolute units (Watts or BPM)
                 let maxTargetValue = workout.steps.map { step in
                     if let hrPct = step.targetHeartRatePercent {
-                        return hrPct * Double(lthr) * workoutScale
+                        return hrPct * lthr * workoutScale
                     } else {
-                        return (step.targetPowerPercent ?? 0.0) * ftp * workoutScale
+                        let startPct = step.targetPowerPercent ?? 0.0
+                        let endPct = step.endTargetPowerPercent ?? startPct
+                        return max(startPct, endPct) * ftp * workoutScale
                     }
-                }.max() ?? ftp
+                }.max() ?? (isHROnlyWorkout ? lthr : ftp)
                 
                 // PERFORMANCE OPTIMIZATION: Use pre-calculated engine metrics instead of scanning trackpoints
                 let maxActualPower = Double(recorder?.engine.calculatedMetrics.standard.maxPower ?? 0)
                 let maxActualHR = Double(recorder?.engine.calculatedMetrics.hr.max ?? 0)
                 
                 // Final domain max (capped power scaling at 1.5 * FTP if no high target exists)
-                let maxPossiblePower = max(maxActualPower, ftp * 1.5)
-                let maxValue = max(maxTargetValue, min(maxPossiblePower, max(maxActualPower, maxActualHR))) * 1.1
+                let maxPossibleBaseline = isHROnlyWorkout ? max(maxActualHR, lthr * 1.15) : max(maxActualPower, ftp * 1.5)
+                let maxValue = max(1.0, max(maxTargetValue, min(maxPossibleBaseline, max(maxActualPower, maxActualHR))) * 1.1)
                 
                 ZStack(alignment: .bottomLeading) {
                     // Background grid lines and labels
                     if showAxis {
-                        let increments: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5]
+                        let axisBase = isHROnlyWorkout ? lthr : ftp
+                        let increments: [Double] = isHROnlyWorkout ? [0.6, 0.75, 0.9, 1.0, 1.1] : [0.25, 0.5, 0.75, 1.0, 1.25, 1.5]
                         ForEach(increments, id: \.self) { pct in
-                            let wattVal = pct * ftp
-                            if wattVal < maxValue {
-                                let y = height * (1.0 - (wattVal / maxValue))
+                            let axisVal = pct * axisBase
+                            if axisVal < maxValue {
+                                let y = height * (1.0 - (axisVal / maxValue))
                                 
                                 // Grid line
                                 Path { path in
@@ -76,12 +80,12 @@ struct WorkoutGraphView: View {
                                 .stroke(Color.secondary.opacity(0.1), style: StrokeStyle(lineWidth: 1, dash: [2]))
                                 
                                 // Labels
-                                Text("\(Int(wattVal))")
+                                Text("\(Int(round(axisVal)))")
                                     .font(.system(size: 8, weight: .bold, design: .monospaced))
                                     .foregroundColor(.secondary)
                                     .position(x: 20, y: y - 6)
                                 
-                                Text("\(Int(wattVal))")
+                                Text("\(Int(round(axisVal)))")
                                     .font(.system(size: 8, weight: .bold, design: .monospaced))
                                     .foregroundColor(.secondary)
                                     .position(x: width - 20, y: y - 6)
@@ -100,21 +104,19 @@ struct WorkoutGraphView: View {
                     }
                     
                     // The target bars (background)
+                    let gapCount = CGFloat(max(0, workout.steps.count - 1))
+                    let availableBarWidth = max(1, width - gapCount)
                     HStack(alignment: .bottom, spacing: 1) {
                         ForEach(workout.steps) { step in
-                            let stepWidth = (CGFloat(step.duration) / CGFloat(totalDuration)) * (width - CGFloat(workout.steps.count))
-                            
-                            let isHR = step.targetHeartRatePercent != nil
-                            let startVal = isHR ? (step.targetHeartRatePercent! * Double(lthr)) : ((step.targetPowerPercent ?? 0.0) * ftp)
-                            let endVal = isHR ? (step.targetHeartRatePercent! * Double(lthr)) : ((step.endTargetPowerPercent ?? step.targetPowerPercent ?? 0.0) * ftp)
+                            let stepWidth = max(1, (CGFloat(step.duration) / CGFloat(totalDuration)) * availableBarWidth)
+                            let (startVal, endVal, avgPercent) = stepDisplayValues(step: step, ftp: ftp, lthr: lthr, scale: workoutScale)
                             
                             RampShape(startRelativeHeight: startVal * workoutScale / maxValue,
                                       endRelativeHeight: endVal * workoutScale / maxValue)
                                 .fill(color(for: step, scale: workoutScale).opacity(0.3))
-                                .frame(width: max(2, stepWidth), height: height)
+                                .frame(width: stepWidth, height: height)
                                 .overlay(alignment: .bottom) {
                                     if stepWidth > 30 {
-                                        let avgPercent = (isHR ? step.targetHeartRatePercent! : ((step.targetPowerPercent ?? 0.0) + (step.endTargetPowerPercent ?? step.targetPowerPercent ?? 0.0)) / 2.0) * workoutScale
                                         Text("\(Int(round(avgPercent * 100)))%")
                                             .font(.system(size: 8, weight: .black, design: .monospaced))
                                             .foregroundColor(color(for: step, scale: workoutScale).opacity(0.8))
@@ -149,6 +151,16 @@ struct WorkoutGraphView: View {
                 }
             }
         }
+    }
+    
+    private func stepDisplayValues(step: WorkoutStep, ftp: Double, lthr: Double, scale: Double) -> (start: Double, end: Double, avgPercent: Double) {
+        if let hrPct = step.targetHeartRatePercent {
+            let hrVal = hrPct * lthr
+            return (hrVal, hrVal, hrPct * scale)
+        }
+        let startPct = step.targetPowerPercent ?? 0.0
+        let endPct = step.endTargetPowerPercent ?? startPct
+        return (startPct * ftp, endPct * ftp, ((startPct + endPct) / 2.0) * scale)
     }
     
     private func color(for step: WorkoutStep, scale: Double) -> Color {
@@ -264,7 +276,7 @@ struct GrowingPerformanceChart: View {
     let maxPower: Double
     
     var body: some View {
-        let startTime = recorder.trackpoints.first?.time
+        let startTime = chartPoints.first?.time ?? recorder.trackpoints.first?.time
         
         Chart {
             ForEach(chartPoints) { pt in
@@ -302,7 +314,7 @@ struct GrowingPerformanceChart: View {
         .chartYScale(domain: 0...maxPower)
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
-        .animation(.none, value: recorder.trackpoints.count)
+        .animation(.none, value: chartPoints.count)
     }
 }
 
@@ -314,7 +326,7 @@ struct PerformanceChart: View {
     let startTime: Date?
     
     var body: some View {
-        let referenceStartTime = startTime ?? recorder.trackpoints.first?.time
+        let referenceStartTime = startTime ?? chartPoints.first?.time
         
         Chart {
             ForEach(chartPoints) { pt in
@@ -352,7 +364,7 @@ struct PerformanceChart: View {
         .chartYScale(domain: 0...maxPower)
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
-        .animation(.none, value: recorder.trackpoints.count)
+        .animation(.none, value: chartPoints.count)
     }
 }
 
@@ -595,12 +607,12 @@ struct GenericMetricGraphView: View {
         }
     }
     
-    private func valueForField(_ pt: Trackpoint) -> Double? {
+    internal func valueForField(_ pt: Trackpoint) -> Double? {
         switch field {
-        case .currentHR: return Double(pt.hr ?? 0)
-        case .currentPower: return Double(pt.power ?? 0)
-        case .cadence: return Double(pt.cadence ?? 0)
-        case .speed: return pt.speed
+        case .currentHR: return pt.hr.map(Double.init)
+        case .currentPower: return pt.power.map(Double.init)
+        case .cadence: return pt.cadence.map(Double.init)
+        case .speed: return pt.speed.map { $0 * 3.6 } // Display in km/h matching DataFieldType.speed
         default: return nil
         }
     }
@@ -738,6 +750,13 @@ struct SwipeableGraphContainer: View {
         }
         .background(Color.secondary.opacity(0.05))
         .cornerRadius(16)
+        .onChange(of: graphs.count, initial: true) { _, newCount in
+            if newCount == 0 {
+                selection = 0
+            } else if selection >= newCount {
+                selection = newCount - 1
+            }
+        }
     }
 
     @ViewBuilder

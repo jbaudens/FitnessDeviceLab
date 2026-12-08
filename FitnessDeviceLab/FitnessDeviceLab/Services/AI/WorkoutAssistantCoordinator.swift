@@ -9,7 +9,7 @@ public final class WorkoutAssistantCoordinator {
     public var errorMessage: String?
     
     private let provider: LLMProvider
-    private let viewModel: WorkoutEditorViewModel
+    private weak var viewModel: WorkoutEditorViewModel?
     private let settings: SettingsProvider
     
     public init(viewModel: WorkoutEditorViewModel, settings: SettingsProvider, provider: LLMProvider) {
@@ -25,7 +25,8 @@ public final class WorkoutAssistantCoordinator {
     
     @MainActor
     public func sendUserMessage(_ content: String) async {
-        guard !content.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard !isGenerating else { return }
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         
         let userMessage = AIChatMessage(role: .user, content: content)
         messages.append(userMessage)
@@ -42,10 +43,11 @@ public final class WorkoutAssistantCoordinator {
     private func generateAssistantResponse() async {
         isGenerating = true
         errorMessage = nil
+        defer { isGenerating = false }
         
         do {
-            // 1. Validate environment
-            guard !KeychainHelper.readString(service: "com.fitnessdevicelab.gemini", account: "api_key").isNilOrEmpty else {
+            // 1. Validate environment via injected settings (falls back to Keychain-backed value in production)
+            guard !settings.geminiApiKey.isNilOrEmpty else {
                 throw AssistantError.missingApiKey
             }
 
@@ -92,29 +94,42 @@ public final class WorkoutAssistantCoordinator {
             errorMessage = "Coach Error: \(error.localizedDescription)"
             print("Assistant execution failed: \(error)")
         }
-        
-        isGenerating = false
     }
 
     private func createStateSnapshot() -> String {
+        guard let viewModel else { return "{}" }
         let workout = viewModel.draftWorkout
+        let stepSnapshots: [[String: Any]] = workout.steps.enumerated().map { index, step in
+            var dict: [String: Any] = [
+                "index": index,
+                "type": step.type.rawValue.lowercased(),
+                "duration": step.duration
+            ]
+            if let power = step.targetPowerPercent {
+                dict["targetPowerPercent"] = power
+            }
+            if let endPower = step.endTargetPowerPercent, step.isRamp {
+                dict["endTargetPowerPercent"] = endPower
+            }
+            if let hr = step.targetHeartRatePercent {
+                dict["targetHeartRatePercent"] = hr
+            }
+            if let cadence = step.targetCadence {
+                dict["targetCadence"] = cadence
+            }
+            return dict
+        }
+        
         let snapshot: [String: Any] = [
             "workout": [
                 "name": workout.name,
                 "description": workout.description,
-                "steps": workout.steps.enumerated().map { index, step in
-                    [
-                        "index": index,
-                        "type": step.type.rawValue,
-                        "duration": step.duration,
-                        "targetPowerPercent": step.targetPowerPercent ?? 0,
-                        "targetHeartRatePercent": step.targetHeartRatePercent ?? 0
-                    ]
-                }
+                "steps": stepSnapshots
             ],
             "userSettings": [
                 "ftp": settings.userFTP,
                 "lthr": settings.userLTHR,
+                "maxHR": settings.maxHR,
                 "weight": settings.userWeight
             ]
         ]
@@ -129,6 +144,7 @@ public final class WorkoutAssistantCoordinator {
     
     @MainActor
     private func executeToolCall(_ call: AIToolCall) async throws {
+        guard let viewModel else { return }
         print("Assistant executing tool: \(call.functionName) with args: \(call.arguments.mapValues { $0.value })")
         let args = call.arguments.mapValues { $0.value }
         
@@ -156,13 +172,41 @@ public final class WorkoutAssistantCoordinator {
             
             if let changes = args["changes"] as? [String: Any], !indices.isEmpty {
                 for index in indices {
-                    guard index < viewModel.steps.count else { continue }
+                    guard index >= 0 && index < viewModel.steps.count else { continue }
                     var step = viewModel.steps[index]
-                    if let dur = asDouble(changes["duration"]) { step.duration = dur }
-                    if let pwr = asDouble(changes["targetPowerPercent"]) { step.targetPowerPercent = pwr }
-                    if let hr = asDouble(changes["targetHeartRatePercent"]) { step.targetHeartRatePercent = hr }
+                    let wasRamp = step.isRamp
+                    
+                    if let dur = asDouble(changes["duration"]), dur > 0 { step.duration = dur }
+                    
+                    let newPower = asDouble(changes["targetPowerPercent"])
+                    let newEndPower = asDouble(changes["endTargetPowerPercent"])
+                    let newHR = asDouble(changes["targetHeartRatePercent"])
+                    
+                    if let pwr = newPower {
+                        step.targetPowerPercent = pwr
+                        if let endPwr = newEndPower {
+                            step.endTargetPowerPercent = endPwr
+                        } else if !wasRamp || step.endTargetPowerPercent == nil {
+                            step.endTargetPowerPercent = pwr
+                        }
+                        if newHR == nil {
+                            step.targetHeartRatePercent = nil
+                        }
+                    } else if let endPwr = newEndPower, step.targetPowerPercent != nil {
+                        step.endTargetPowerPercent = endPwr
+                    }
+                    
+                    if let hr = newHR {
+                        step.targetHeartRatePercent = hr
+                        if newPower == nil {
+                            step.targetPowerPercent = nil
+                            step.endTargetPowerPercent = nil
+                        }
+                    }
+                    
                     if let cad = asInt(changes["targetCadence"]) { step.targetCadence = cad }
-                    if let typeStr = changes["type"] as? String, let type = WorkoutStepType(rawValue: typeStr) {
+                    if let typeStr = changes["type"] as? String,
+                       let type = WorkoutStepType(rawValue: typeStr.capitalized) ?? WorkoutStepType(rawValue: typeStr) {
                         step.type = type
                     }
                     viewModel.steps[index] = step
@@ -176,11 +220,9 @@ public final class WorkoutAssistantCoordinator {
             let indices = rawIndices.compactMap { asInt($0) }
             
             if !indices.isEmpty {
-                let sortedIndices = indices.sorted(by: >)
-                for index in sortedIndices {
-                    if index < viewModel.steps.count {
-                        viewModel.steps.remove(at: index)
-                    }
+                let uniqueSortedIndices = Set(indices).filter { $0 >= 0 && $0 < viewModel.steps.count }.sorted(by: >)
+                for index in uniqueSortedIndices {
+                    viewModel.steps.remove(at: index)
                 }
             } else {
                 print("Error: remove_steps missing indices")
@@ -190,12 +232,13 @@ public final class WorkoutAssistantCoordinator {
             if let start = asInt(args["start"]), 
                let end = asInt(args["end"]), 
                let repeats = asInt(args["repeats"]) {
-                guard start >= 0, end < viewModel.steps.count, start <= end else { 
-                    print("Error: duplicate_block indices out of range: \(start)-\(end) (count: \(viewModel.steps.count))")
+                guard start >= 0, end < viewModel.steps.count, start <= end, repeats > 0 else { 
+                    print("Error: duplicate_block invalid range or repeats: \(start)-\(end), repeats: \(repeats) (count: \(viewModel.steps.count))")
                     return 
                 }
+                let cappedRepeats = min(repeats, 50)
                 let block = Array(viewModel.steps[start...end])
-                for _ in 0..<repeats {
+                for _ in 0..<cappedRepeats {
                     let copies = block.map { original in
                         WorkoutStep(
                             duration: original.duration,
@@ -239,7 +282,7 @@ public final class WorkoutAssistantCoordinator {
     }
     
     private func parseStep(_ dict: [String: Any]) -> WorkoutStep? {
-        guard let duration = asDouble(dict["duration"]),
+        guard let duration = asDouble(dict["duration"]), duration > 0,
               let typeStr = dict["type"] as? String,
               let type = WorkoutStepType(rawValue: typeStr.capitalized) ?? WorkoutStepType(rawValue: typeStr) else {
             return nil
@@ -248,6 +291,7 @@ public final class WorkoutAssistantCoordinator {
         return WorkoutStep(
             duration: duration,
             targetPowerPercent: asDouble(dict["targetPowerPercent"]),
+            endTargetPowerPercent: asDouble(dict["endTargetPowerPercent"]),
             targetHeartRatePercent: asDouble(dict["targetHeartRatePercent"]),
             type: type,
             targetCadence: asInt(dict["targetCadence"])
@@ -259,7 +303,7 @@ public final class WorkoutAssistantCoordinator {
         
         var description: String {
             switch self {
-            case .missingApiKey: return "API Key missing. Please tap the key icon at the top to setup your Gemini API key."
+            case .missingApiKey: return "API Key missing. Please enter your Gemini API Key in the Settings tab."
             }
         }
     }

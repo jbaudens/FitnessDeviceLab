@@ -7,7 +7,8 @@ public struct WorkoutToolRegistry {
         "properties": [
             "duration": ["type": "number", "description": "Duration in seconds"],
             "targetPowerPercent": ["type": "number", "description": "Target intensity as decimal % of FTP (e.g. 0.95 for 95%)"],
-            "targetHeartRatePercent": ["type": "number", "description": "Target heart rate as decimal % of Max HR (e.g. 0.80 for 80%)"],
+            "endTargetPowerPercent": ["type": "number", "description": "Optional ending intensity as decimal % of FTP for ramps"],
+            "targetHeartRatePercent": ["type": "number", "description": "Target heart rate as decimal % of LTHR (e.g. 0.85 for 85% LTHR)"],
             "targetCadence": ["type": "integer", "description": "Target cadence in RPM"],
             "type": [
                 "type": "string",
@@ -23,7 +24,8 @@ public struct WorkoutToolRegistry {
         "properties": [
             "duration": ["type": "number", "description": "New duration in seconds"],
             "targetPowerPercent": ["type": "number", "description": "New target intensity as decimal % of FTP"],
-            "targetHeartRatePercent": ["type": "number", "description": "New target heart rate as decimal % of Max HR"],
+            "endTargetPowerPercent": ["type": "number", "description": "New ending intensity as decimal % of FTP for ramps"],
+            "targetHeartRatePercent": ["type": "number", "description": "New target heart rate as decimal % of LTHR"],
             "targetCadence": ["type": "integer", "description": "New target cadence in RPM"],
             "type": [
                 "type": "string",
