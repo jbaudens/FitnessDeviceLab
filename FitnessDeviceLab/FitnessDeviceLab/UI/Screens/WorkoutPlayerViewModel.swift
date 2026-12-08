@@ -50,6 +50,14 @@ public class WorkoutPlayerViewModel {
     }
     
     private func throttledDownsample() {
+        // Immediately clear cached chart points when recorders are reset/emptied
+        if recorderA.trackpoints.isEmpty && recorderB.trackpoints.isEmpty {
+            chartPointsA = []
+            chartPointsB = []
+            lastDownsampleTime = .distantPast
+            return
+        }
+        
         let now = Date()
         guard now.timeIntervalSince(lastDownsampleTime) >= downsampleThreshold else { return }
         
@@ -107,6 +115,11 @@ public class WorkoutPlayerViewModel {
                     bestPointInBucket = p
                 }
             }
+        }
+        
+        // Flush the final in-progress bucket's peak point
+        if let best = bestPointInBucket, result.last?.id != best.id {
+            result.append(best)
         }
         
         // Always include the absolute last point
@@ -189,7 +202,15 @@ public class WorkoutPlayerViewModel {
     }
     
     public func discardSession() {
+        for url in workoutManager.exportedFiles {
+            try? FileManager.default.removeItem(at: url)
+        }
         workoutManager.exportedFiles = []
+        recorderA.prepare()
+        recorderB.prepare()
+        chartPointsA = []
+        chartPointsB = []
+        lastDownsampleTime = .distantPast
     }
     
     public func clearAllSelections() {

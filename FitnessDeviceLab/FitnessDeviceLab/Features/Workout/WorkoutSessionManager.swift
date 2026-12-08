@@ -28,6 +28,7 @@ public class WorkoutSessionManager {
     
     public var sessionStartTime: Date?
     public var workoutElapsedTime: TimeInterval { sessionTimer.elapsedTime }
+    private var lastRecordedElapsedTime: TimeInterval = 0
     
     public var activeProfile: ActivityProfile = .defaultProfile
     public var selectedWorkout: StructuredWorkout?
@@ -99,8 +100,13 @@ public class WorkoutSessionManager {
         stateMachine.reset()
         
         sessionTimer.reset()
+        sessionStartTime = nil
+        lastRecordedElapsedTime = 0
         currentStepIndex = 0
         timeInStep = 0
+        currentTargetPower = nil
+        currentTargetHR = nil
+        workoutDifficultyScale = 1.0
         isPaused = false
         isRecording = false
         isSaving = false
@@ -121,13 +127,38 @@ public class WorkoutSessionManager {
         sessionTimer.start()
     }
     
+    /// Cancels a loaded session before recording begins and stops the session timer.
+    public func cancelSession() {
+        isLoaded = false
+        isRecording = false
+        isPaused = false
+        sessionStartTime = nil
+        lastRecordedElapsedTime = 0
+        currentStepIndex = 0
+        timeInStep = 0
+        currentTargetPower = nil
+        currentTargetHR = nil
+        
+        recorderA.isRecording = false
+        recorderB.isRecording = false
+        
+        setpointCalculator.reset()
+        trainerController.reset()
+        lapManager.reset()
+        stateMachine.reset()
+        sessionTimer.reset()
+    }
+    
     public func startRecording() {
         guard isLoaded, !isRecording else { return }
         
-        let initialStepType = selectedWorkout?.steps.first?.type ?? .work
-        lapManager.startNewLap(type: initialStepType)
+        let start = Date()
+        sessionStartTime = start
+        lastRecordedElapsedTime = workoutElapsedTime
         
-        sessionStartTime = Date()
+        let initialStepType = selectedWorkout?.steps.first?.type ?? .work
+        lapManager.startNewLap(type: initialStepType, at: start)
+        
         isRecording = true
         isPaused = false
         sessionTimer.resume()
@@ -141,21 +172,28 @@ public class WorkoutSessionManager {
         isPaused = true
         recorderA.isRecording = false
         recorderB.isRecording = false
+        setpointCalculator.resetTiming()
         sessionTimer.pause()
     }
     
     public func resumeWorkout() {
         guard isRecording else { return }
         isPaused = false
+        setpointCalculator.resetTiming()
         recorderA.isRecording = true
         recorderB.isRecording = true
         sessionTimer.resume()
     }
     
     public func manualLap() {
-        guard isRecording else { return }
+        guard isRecording, !isPaused else { return }
         let currentStepType = currentWorkoutStep?.type ?? .work
-        lapManager.startNewLap(type: currentStepType)
+        lapManager.startNewLap(type: currentStepType, at: currentNominalTime())
+    }
+    
+    private func currentNominalTime(fallback now: Date = Date()) -> Date {
+        guard let start = sessionStartTime else { return now }
+        return start.addingTimeInterval(workoutElapsedTime)
     }
     
     public func increaseDifficulty() {
@@ -208,24 +246,31 @@ public class WorkoutSessionManager {
     private func tick() {
         let now = Date()
         let altitude = locationProvider.currentAltitude ?? settings.altitudeOverride
+        let nominalTime = currentNominalTime(fallback: now)
         
-        // 1. Capture shared sensor data (like RR intervals) once
-        let primaryHRSource = recorderA.hrSource ?? recorderB.hrSource
-        let rrIntervals = primaryHRSource?.latestRRIntervals ?? []
-        primaryHRSource?.latestRRIntervals.removeAll()
-        
-        // 2. Pulse both recorders (Using a stable nominal time based on sessionStartTime to prevent drift)
-        let workoutTime = workoutElapsedTime
-        let nominalTime = sessionStartTime?.addingTimeInterval(workoutTime) ?? now
-        let lapStart = lapManager.currentLap?.startTime
-        
-        recorderA.pulse(time: nominalTime, altitude: altitude, rrIntervals: rrIntervals, lapStartTime: lapStart)
-        recorderB.pulse(time: nominalTime, altitude: altitude, rrIntervals: rrIntervals, lapStartTime: lapStart)
+        // 1. Capture and drain RR intervals per distinct HR sensor to avoid cross-contamination or leaks
+        let rrIntervalsA: [Double]
+        let rrIntervalsB: [Double]
+        if let hrA = recorderA.hrSource, let hrB = recorderB.hrSource, hrA.id == hrB.id {
+            let sharedRR = hrA.latestRRIntervals
+            hrA.latestRRIntervals.removeAll()
+            rrIntervalsA = sharedRR
+            rrIntervalsB = sharedRR
+        } else {
+            let rrA = recorderA.hrSource?.latestRRIntervals ?? []
+            recorderA.hrSource?.latestRRIntervals.removeAll()
+            let rrB = recorderB.hrSource?.latestRRIntervals ?? []
+            recorderB.hrSource?.latestRRIntervals.removeAll()
+            rrIntervalsA = recorderA.hrSource != nil ? rrA : rrB
+            rrIntervalsB = recorderB.hrSource != nil ? rrB : rrA
+        }
         
         guard isLoaded else { return }
         
         if isRecording && !isPaused {
-            lapManager.recordTick()
+            let delta = max(0.0, workoutElapsedTime - lastRecordedElapsedTime)
+            lastRecordedElapsedTime = workoutElapsedTime
+            lapManager.recordTick(delta: delta > 0 ? delta : 1.0)
         }
         
         let output = stateMachine.update(elapsedTime: workoutElapsedTime, workout: selectedWorkout)
@@ -233,8 +278,14 @@ public class WorkoutSessionManager {
         timeInStep = output.timeInStep
         
         if output.didTransitionStep && isRecording && !isPaused {
-            lapManager.startNewLap(type: output.currentStep?.type ?? .work)
+            lapManager.startNewLap(type: output.currentStep?.type ?? .work, at: nominalTime)
         }
+        
+        // 2. Pulse both recorders using the aligned nominal time and up-to-date lap state
+        let lapStart = lapManager.currentLap?.startTime
+        let lapDuration = lapManager.currentLap?.duration ?? 0
+        recorderA.pulse(time: nominalTime, altitude: altitude, rrIntervals: rrIntervalsA, lapStartTime: lapStart, lapDuration: lapDuration)
+        recorderB.pulse(time: nominalTime, altitude: altitude, rrIntervals: rrIntervalsB, lapStartTime: lapStart, lapDuration: lapDuration)
         
         if output.isFinished {
             if isRecording {
@@ -243,6 +294,10 @@ public class WorkoutSessionManager {
             return
         }
         
+        // Do not keep driving ERG/HR PID while paused (prevents resistance windup during breaks)
+        guard !isPaused else { return }
+        
+        let primaryHRSource = recorderA.hrSource ?? recorderB.hrSource
         let currentHR = primaryHRSource?.heartRate
         let hOutput = hardwareOrchestrator.update(
             selectedWorkout: selectedWorkout,
@@ -264,6 +319,11 @@ public class WorkoutSessionManager {
     }
     
     public func stopWorkout() {
+        let stopNominalTime = currentNominalTime()
+        let finalElapsedTime = workoutElapsedTime
+        lapManager.closeCurrentLap(at: stopNominalTime)
+        let finalLaps = laps
+        
         isRecording = false
         isLoaded = false
         isPaused = false
@@ -278,38 +338,54 @@ public class WorkoutSessionManager {
         Task { @MainActor in
             defer { isSaving = false }
             var files: [URL] = []
+            var reportedError: AppError?
             
             let workoutName = selectedWorkout?.name ?? "FreeRide"
+            let bothActive = recorderA.hasAnySensor && recorderB.hasAnySensor
             
             let metaA = ExportMetadata(
                 workoutName: workoutName,
                 powerMeterName: recorderA.powerSource?.name,
-                hrmName: recorderA.hrSource?.name
+                hrmName: recorderA.hrSource?.name,
+                setLabel: bothActive ? "SetA" : nil
             )
             
             let metaB = ExportMetadata(
                 workoutName: workoutName,
                 powerMeterName: recorderB.powerSource?.name,
-                hrmName: recorderB.hrSource?.name
+                hrmName: recorderB.hrSource?.name,
+                setLabel: bothActive ? "SetB" : nil
             )
             
-            do {
-                if recorderA.hasAnySensor {
-                    files.append(contentsOf: try recorderA.stop(metadata: metaA, laps: laps))
+            if recorderA.hasAnySensor {
+                do {
+                    files.append(contentsOf: try recorderA.stop(metadata: metaA, laps: finalLaps))
+                } catch let error as AppError {
+                    reportedError = error
+                } catch {
+                    reportedError = .unknown(error.localizedDescription)
                 }
-                if recorderB.hasAnySensor {
-                    files.append(contentsOf: try recorderB.stop(metadata: metaB, laps: laps))
-                }
-                self.exportedFiles = files
-            } catch let error as AppError {
-                errorManager.report(error)
-            } catch {
-                errorManager.report(.unknown(error.localizedDescription))
             }
             
-            if files.isEmpty && workoutElapsedTime < 10 {
-                // This might already be caught by the recorder, but double checking
+            if recorderB.hasAnySensor {
+                do {
+                    files.append(contentsOf: try recorderB.stop(metadata: metaB, laps: finalLaps))
+                } catch let error as AppError {
+                    reportedError = reportedError ?? error
+                } catch {
+                    reportedError = reportedError ?? .unknown(error.localizedDescription)
+                }
+            }
+            
+            self.exportedFiles = files
+            
+            if let error = reportedError, files.isEmpty {
+                errorManager.report(error)
+            } else if files.isEmpty && finalElapsedTime < 10 {
                 errorManager.report(.workout(.sessionTooShort))
+            } else if let error = reportedError {
+                // One recorder succeeded while the other failed; still inform the user
+                errorManager.report(error)
             }
         }
     }
