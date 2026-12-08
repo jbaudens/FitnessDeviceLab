@@ -32,4 +32,12 @@ public actor ComputationActor {
         if Task.isCancelled { return nil }
         return (sessionComplex, lapComplex, newHRV)
     }
+    
+    public func calculateLapMetrics(
+        points: [Trackpoint],
+        metricsSettings: MetricsSettings
+    ) -> AggregatedMetrics {
+        guard !Task.isCancelled else { return AggregatedMetrics() }
+        return DataFieldEngine.calculate(from: points, settings: metricsSettings, includeComplex: true).0
+    }
 }

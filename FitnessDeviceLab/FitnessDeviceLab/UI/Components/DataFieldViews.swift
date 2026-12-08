@@ -198,10 +198,7 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         case .lapMaxSpeed: return engine.currentLapMetrics.speed.max
         case .lapDistance: return engine.currentLapMetrics.speed.distance
         case .lapTime:
-            if let start = engine.lapStartTime {
-                return Date().timeIntervalSince(start)
-            }
-            return 0
+            return engine.currentLapDuration
             
         case .lapSlAvgPower: return engine.currentLapMetrics.seaLevel.avgPower
         case .lapSlMaxPower: return engine.currentLapMetrics.seaLevel.maxPower.map { Double($0) }
@@ -209,7 +206,9 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         case .lapSlNP: return engine.currentLapMetrics.seaLevel.normalizedPower
         case .lapSlIF: return engine.currentLapMetrics.seaLevel.intensityFactor
         case .lapSlTSS: return engine.currentLapMetrics.seaLevel.tss
-        case .lapSlWkg: return engine.currentLapMetrics.standard.avgPower.map { $0 / (engine.calculatedMetrics.standard.ftp ?? 1.0) } // Simplified fallback or nil
+        case .lapSlWkg:
+            guard settings.userWeight > 0 else { return nil }
+            return engine.currentLapMetrics.seaLevel.avgPower.map { $0 / settings.userWeight }
             
         case .lapHomeAvgPower: return engine.currentLapMetrics.home.avgPower
         case .lapHomeMaxPower: return engine.currentLapMetrics.home.maxPower.map { Double($0) }
@@ -217,7 +216,9 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         case .lapHomeNP: return engine.currentLapMetrics.home.normalizedPower
         case .lapHomeIF: return engine.currentLapMetrics.home.intensityFactor
         case .lapHomeTSS: return engine.currentLapMetrics.home.tss
-        case .lapHomeWkg: return nil
+        case .lapHomeWkg:
+            guard settings.userWeight > 0 else { return nil }
+            return engine.currentLapMetrics.home.avgPower.map { $0 / settings.userWeight }
         }
     }
     

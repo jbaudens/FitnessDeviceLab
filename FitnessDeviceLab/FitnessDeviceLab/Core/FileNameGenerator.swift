@@ -11,25 +11,35 @@ public struct FileNameGenerator {
         var components: [String] = []
         
         // 1. Workout Name (Sanitize for file system)
-        let sanitizedWorkoutName = metadata.workoutName
-            .replacingOccurrences(of: " ", with: "_")
-            .replacingOccurrences(of: "/", with: "-")
-        components.append(sanitizedWorkoutName)
+        components.append(sanitize(metadata.workoutName))
         
         // 2. Power Meter Name
         if let pwr = metadata.powerMeterName, !pwr.isEmpty {
-            components.append(pwr.replacingOccurrences(of: " ", with: "_"))
+            components.append(sanitize(pwr))
         }
         
         // 3. HRM Name
         if let hrm = metadata.hrmName, !hrm.isEmpty {
-            components.append(hrm.replacingOccurrences(of: " ", with: "_"))
+            components.append(sanitize(hrm))
         }
         
-        // 4. Date/Time
+        // 4. Optional recorder set label to prevent dual-recorder collisions
+        if let setLabel = metadata.setLabel, !setLabel.isEmpty {
+            components.append(sanitize(setLabel))
+        }
+        
+        // 5. Date/Time
         components.append(dateString)
         
         let filename = components.joined(separator: "_")
         return "\(filename).\(ext)"
+    }
+    
+    private static func sanitize(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
     }
 }

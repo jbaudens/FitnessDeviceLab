@@ -216,8 +216,8 @@ struct WorkoutPlayerView: View {
         subtitle: "Used for primary display & stats",
         color: .blue,
         recorder: recorder,
-        hrSensors: [HeartRateSensor(peripheral: peripheral)!],
-        pwrSensors: [PowerSensor(peripheral: peripheral)!],
+        hrSensors: [HeartRateSensor(peripheral: peripheral)].compactMap { $0 },
+        pwrSensors: [PowerSensor(peripheral: peripheral)].compactMap { $0 },
         cadSensors: []
     )
     .padding()
@@ -498,7 +498,7 @@ struct WorkoutPlayerContentView: View {
                 userFTP: viewModel.settings.userFTP,
                 userLTHR: Double(viewModel.settings.userLTHR),
                 showAxis: false,
-                chartPoints: viewModel.chartPointsA,
+                chartPoints: [],
                 scale: viewModel.workoutManager.workoutDifficultyScale
             )
                 .frame(height: 60)

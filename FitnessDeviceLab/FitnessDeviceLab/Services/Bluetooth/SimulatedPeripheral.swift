@@ -101,7 +101,7 @@ public class SimulatedPeripheral: NSObject, SensorPeripheral, HeartRateProviding
         cadence = Int(round(max(0, internalCadence + cadenceJitter)))
         
         // 4. Physiological Coupling (Heart Rate)
-        let intensity = internalPower / ftp
+        let intensity = ftp > 0 ? internalPower / ftp : 0.0
         let aerobicCeiling = maxHR * 0.9
         let baseTargetHR = restHR + (aerobicCeiling - restHR) * intensity
         

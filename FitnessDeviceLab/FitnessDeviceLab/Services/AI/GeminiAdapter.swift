@@ -74,16 +74,26 @@ public final class GeminiAdapter: LLMProvider, @unchecked Sendable {
         return error
     }
     
-    private func mapHistory(_ history: [AIChatMessage]) -> [ModelContent] {
-        return history.compactMap { (message: AIChatMessage) -> ModelContent? in
-            if message.role == .system { return nil }
+    internal func mapHistory(_ history: [AIChatMessage]) -> [ModelContent] {
+        var result: [ModelContent] = []
+        
+        func appendContent(role: String, parts: [ModelContent.Part]) {
+            guard !parts.isEmpty else { return }
+            if let last = result.last, last.role == role {
+                result[result.count - 1] = ModelContent(role: role, parts: last.parts + parts)
+            } else {
+                result.append(ModelContent(role: role, parts: parts))
+            }
+        }
+        
+        for message in history {
+            if message.role == .system { continue }
             
             if message.role == .tool {
                 let functionName = findFunctionName(forToolMessage: message, in: history)
                 let jsonResponse: JSONObject = parseToolContent(message.content)
-                
                 let part = ModelContent.Part.functionResponse(FunctionResponse(name: functionName, response: jsonResponse))
-                return ModelContent(role: "user", parts: [part])
+                appendContent(role: "user", parts: [part])
             } else {
                 let role = message.role == .user ? "user" : "model"
                 var parts: [ModelContent.Part] = []
@@ -96,7 +106,8 @@ public final class GeminiAdapter: LLMProvider, @unchecked Sendable {
                     for call in toolCalls {
                         let args = call.arguments.mapValues { $0.value }
                         let json: [String: Any] = ["name": call.functionName, "args": args]
-                        if let data = try? JSONSerialization.data(withJSONObject: json),
+                        if JSONSerialization.isValidJSONObject(json),
+                           let data = try? JSONSerialization.data(withJSONObject: json),
                            let functionCall = try? JSONDecoder().decode(FunctionCall.self, from: data) {
                             parts.append(.functionCall(functionCall))
                         } else {
@@ -105,10 +116,11 @@ public final class GeminiAdapter: LLMProvider, @unchecked Sendable {
                     }
                 }
                 
-                guard !parts.isEmpty else { return nil }
-                return ModelContent(role: role, parts: parts)
+                appendContent(role: role, parts: parts)
             }
         }
+        
+        return result
     }
     
     private func findFunctionName(forToolMessage message: AIChatMessage, in history: [AIChatMessage]) -> String {
@@ -215,9 +227,17 @@ extension AnyCodable {
 extension JSONValue {
     static func fromAny(_ value: Any) -> JSONValue {
         if let s = value as? String { return .string(s) }
-        if let n = value as? Double { return .number(n) }
+        if type(of: value) == Bool.self, let b = value as? Bool {
+            return .bool(b)
+        }
+        if let num = value as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return .bool(num.boolValue)
+            }
+            return .number(num.doubleValue)
+        }
         if let i = value as? Int { return .number(Double(i)) }
-        if let b = value as? Bool { return .bool(b) }
+        if let n = value as? Double { return .number(n) }
         if let a = value as? [Any] { return .array(a.map { fromAny($0) }) }
         if let d = value as? [String: Any] { return .object(d.mapValues { fromAny($0) }) }
         return .null

@@ -3,10 +3,37 @@ import SwiftUI
 struct WorkoutEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    var viewModel: WorkoutEditorViewModel
+    @State private var viewModel: WorkoutEditorViewModel
     let settings: SettingsProvider
+    var onSaved: ((StructuredWorkout) -> Void)? = nil
+    var onDeleted: ((UUID) -> Void)? = nil
     
     @State private var showingAssistant = false
+    
+    init(
+        workout: StructuredWorkout?,
+        repository: WorkoutRepository = .shared,
+        settings: SettingsProvider,
+        onSaved: ((StructuredWorkout) -> Void)? = nil,
+        onDeleted: ((UUID) -> Void)? = nil
+    ) {
+        self._viewModel = State(initialValue: WorkoutEditorViewModel(workout: workout, repository: repository))
+        self.settings = settings
+        self.onSaved = onSaved
+        self.onDeleted = onDeleted
+    }
+    
+    init(
+        viewModel: WorkoutEditorViewModel,
+        settings: SettingsProvider,
+        onSaved: ((StructuredWorkout) -> Void)? = nil,
+        onDeleted: ((UUID) -> Void)? = nil
+    ) {
+        self._viewModel = State(initialValue: viewModel)
+        self.settings = settings
+        self.onSaved = onSaved
+        self.onDeleted = onDeleted
+    }
     
     var body: some View {
         @Bindable var vm = viewModel
@@ -30,8 +57,13 @@ struct WorkoutEditorView: View {
                             description: $vm.description,
                             isNewWorkout: vm.isNewWorkout,
                             onDelete: {
+                                let deletedID = vm.id
                                 vm.deleteWorkout()
-                                dismiss()
+                                if let onDeleted {
+                                    onDeleted(deletedID)
+                                } else {
+                                    dismiss()
+                                }
                             }
                         )
                         .padding(.horizontal)
@@ -86,6 +118,7 @@ struct WorkoutEditorView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("SAVE") {
                     vm.save()
+                    onSaved?(vm.draftWorkout)
                     dismiss()
                 }
                 .fontWeight(.bold)
@@ -109,6 +142,7 @@ struct WorkoutEditorView: View {
                 }
             }
         }
+        #if !os(macOS)
         .sheet(isPresented: .init(get: { showingAssistant && horizontalSizeClass == .compact }, set: { showingAssistant = $0 })) {
             if let key = settings.geminiApiKey, !key.isEmpty {
                 if let coordinator = vm.assistant {
@@ -123,6 +157,7 @@ struct WorkoutEditorView: View {
                 assistantSetupPlaceholder
             }
         }
+        #endif
     }
     
     @ViewBuilder
@@ -150,9 +185,7 @@ struct WorkoutEditorView: View {
     private var inspectorSection: some View {
         @Bindable var vm = viewModel
         
-        if !vm.selectedStepIDs.isEmpty {
-            let firstID = vm.selectedStepIDs.first!
-            
+        if let firstID = vm.selectedStepIDs.first {
             StepInspector(
                 step: Binding<WorkoutStep?>(
                     get: { 

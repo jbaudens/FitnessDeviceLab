@@ -141,7 +141,8 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
     }
     
     func startScanning() {
-        if let centralManager, centralManager.state == .poweredOn {
+        guard let centralManager else { return }
+        if centralManager.state == .poweredOn {
             pruneUnconnectedPeripherals()
             isScanning = true
             centralManager.scanForPeripherals(withServices: serviceUUIDs, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])

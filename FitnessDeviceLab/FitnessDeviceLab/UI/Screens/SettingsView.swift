@@ -247,9 +247,17 @@ struct SettingsView: View {
             
             Spacer()
             
+            let clampedValue = Binding<Double>(
+                get: { value.wrappedValue },
+                set: { newValue in
+                    guard newValue.isFinite else { return }
+                    value.wrappedValue = min(range.upperBound, max(range.lowerBound, newValue))
+                }
+            )
+            
             HStack(spacing: 12) {
                 // Manual Entry / Display
-                TextField("", value: value, format: .number.precision(.fractionLength(step < 1 ? 1 : 0)))
+                TextField("", value: clampedValue, format: .number.precision(.fractionLength(step < 1 ? 1 : 0)))
                     .multilineTextAlignment(.center)
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
                     .monospacedDigit()
@@ -326,12 +334,14 @@ struct SettingsView: View {
             
             if let f = ftp {
                 let range = zone.powerRange(ftp: f)
-                Text(range.max != nil ? "\(range.min)–\(range.max!) W" : ">\(range.min) W")
+                let rangeText = range.max.map { "\(range.min)–\($0) W" } ?? ">\(range.min) W"
+                Text(rangeText)
                     .font(.system(.caption, design: .monospaced))
                     .frame(width: 100, alignment: .trailing)
             } else if let l = lthr {
                 let range = zone.hrRange(lthr: l)
-                Text(range.max != nil ? "\(range.min)–\(range.max!) bpm" : ">\(range.min) bpm")
+                let rangeText = range.max.map { "\(range.min)–\($0) bpm" } ?? ">\(range.min) bpm"
+                Text(rangeText)
                     .font(.system(.caption, design: .monospaced))
                     .frame(width: 100, alignment: .trailing)
             }

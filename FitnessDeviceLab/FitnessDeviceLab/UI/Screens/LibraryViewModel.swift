@@ -71,32 +71,50 @@ public class LibraryViewModel {
         let ascending = sortAscending
         
         workouts.sort { a, b in
-            let result: Bool
             switch order {
             case .name:
-                result = a.name < b.name
+                if a.name == b.name { return a.id.uuidString < b.id.uuidString }
+                return ascending ? (a.name < b.name) : (a.name > b.name)
             case .duration:
-                result = a.totalDuration < b.totalDuration
+                if a.totalDuration == b.totalDuration { return a.name < b.name }
+                return ascending ? (a.totalDuration < b.totalDuration) : (a.totalDuration > b.totalDuration)
             case .intensity:
-                result = a.intensityFactor < b.intensityFactor
+                let ifA = a.intensityFactor
+                let ifB = b.intensityFactor
+                if ifA == ifB { return a.name < b.name }
+                return ascending ? (ifA < ifB) : (ifA > ifB)
             }
-            return ascending ? result : !result
         }
         
         return workouts
     }
     
     public func selectWorkout(_ workout: StructuredWorkout) {
+        guard !workoutManager.isRecording else {
+            navigationManager.selectedTab = .workout
+            return
+        }
         workoutManager.selectedWorkout = workout
         navigationManager.selectedTab = .workout
     }
     
     public func duplicateWorkout(_ workout: StructuredWorkout) {
+        let clonedSteps = workout.steps.map { step in
+            WorkoutStep(
+                id: UUID(),
+                duration: step.duration,
+                targetPowerPercent: step.targetPowerPercent,
+                endTargetPowerPercent: step.endTargetPowerPercent,
+                targetHeartRatePercent: step.targetHeartRatePercent,
+                type: step.type,
+                targetCadence: step.targetCadence
+            )
+        }
         let newWorkout = StructuredWorkout(
             id: UUID(),
             name: "\(workout.name) (Copy)",
             description: workout.description,
-            steps: workout.steps
+            steps: clonedSteps
         )
         repository.add(newWorkout)
     }

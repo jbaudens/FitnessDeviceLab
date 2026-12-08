@@ -89,6 +89,7 @@ class FitEncoder {
         // 5. Trackpoints
         var totalDistance: Double = 0
         var speeds: [Double] = []
+        var cumulativeDistances: [Double] = []
         
         for i in 0..<trackpoints.count {
             let pt = trackpoints[i]
@@ -110,7 +111,7 @@ class FitEncoder {
             
             // Speed and Distance Estimation
             let power = Double(pt.power ?? 0)
-            let speed = PhysicsUtilities.estimateSpeed(power: power, totalWeight: totalWeight)
+            let speed = pt.speed ?? PhysicsUtilities.estimateSpeed(power: power, totalWeight: totalWeight)
             speeds.append(speed)
             
             if i > 0 {
@@ -119,6 +120,7 @@ class FitEncoder {
                     totalDistance += speed * dt
                 }
             }
+            cumulativeDistances.append(totalDistance)
             
             try? record.setSpeed(Float64(speed))
             try? record.setDistance(Float64(totalDistance))
@@ -133,20 +135,33 @@ class FitEncoder {
         encoder.write(mesg: stopEvent)
         
         // 7. Laps
-        for lap in laps {
+        for (lapIdx, lap) in laps.enumerated() {
             let lapMesg = LapMesg()
-            let lapEnd = lap.endTime ?? endTime
+            let lapEnd = max(lap.startTime, lap.endTime ?? endTime)
+            let isLastLap = lapIdx == laps.count - 1
             try? lapMesg.setStartTime(DateTime(date: lap.startTime))
             try? lapMesg.setTimestamp(DateTime(date: lapEnd))
-            try? lapMesg.setTotalElapsedTime(Float64(lapEnd.timeIntervalSince(lap.startTime)))
-            try? lapMesg.setTotalTimerTime(Float64(lap.duration))
+            try? lapMesg.setTotalElapsedTime(Float64(max(0, lapEnd.timeIntervalSince(lap.startTime))))
+            try? lapMesg.setTotalTimerTime(Float64(max(0, lap.duration)))
+            try? lapMesg.setIntensity(mapIntensity(lap.type))
             
-            let lapPoints = trackpoints.filter { $0.time >= lap.startTime && $0.time <= lapEnd }
+            let lapIndices = trackpoints.indices.filter { idx in
+                let t = trackpoints[idx].time
+                return isLastLap ? (t >= lap.startTime && t <= lapEnd) : (t >= lap.startTime && t < lapEnd)
+            }
+            let lapPoints = lapIndices.map { trackpoints[$0] }
+            if let firstIdx = lapIndices.first, let lastIdx = lapIndices.last {
+                let startDist = firstIdx > 0 ? cumulativeDistances[firstIdx - 1] : 0.0
+                let lapDist = max(0, cumulativeDistances[lastIdx] - startDist)
+                try? lapMesg.setTotalDistance(Float64(lapDist))
+            }
             if !lapPoints.isEmpty {
                 let pwrSamples = lapPoints.compactMap { $0.power }
                 if !pwrSamples.isEmpty {
-                    try? lapMesg.setAvgPower(UInt16(pwrSamples.reduce(0, +) / pwrSamples.count))
-                    try? lapMesg.setMaxPower(UInt16(pwrSamples.max() ?? 0))
+                    let avgPower = pwrSamples.reduce(0, +) / pwrSamples.count
+                    let maxPower = pwrSamples.max() ?? 0
+                    try? lapMesg.setAvgPower(UInt16(max(0, min(65535, avgPower))))
+                    try? lapMesg.setMaxPower(UInt16(max(0, min(65535, maxPower))))
                 }
                 
                 let lrSamples = lapPoints.compactMap { $0.powerBalance }
@@ -166,7 +181,15 @@ class FitEncoder {
                     try? lapMesg.setMaxHeartRate(UInt8(max(0, min(255, maxHR))))
                 }
                 
-                let lapSpeeds = lapPoints.map { PhysicsUtilities.estimateSpeed(power: Double($0.power ?? 0), totalWeight: totalWeight) }
+                let cadSamples = lapPoints.compactMap { $0.cadence }
+                if !cadSamples.isEmpty {
+                    let avgCad = cadSamples.reduce(0, +) / cadSamples.count
+                    let maxCad = cadSamples.max() ?? 0
+                    try? lapMesg.setAvgCadence(UInt8(max(0, min(255, avgCad))))
+                    try? lapMesg.setMaxCadence(UInt8(max(0, min(255, maxCad))))
+                }
+                
+                let lapSpeeds = lapIndices.map { speeds[$0] }
                 if !lapSpeeds.isEmpty {
                     try? lapMesg.setAvgSpeed(Float64(lapSpeeds.reduce(0, +) / Double(lapSpeeds.count)))
                     try? lapMesg.setMaxSpeed(Float64(lapSpeeds.max() ?? 0))
@@ -179,18 +202,20 @@ class FitEncoder {
         let session = SessionMesg()
         try? session.setTimestamp(DateTime(date: endTime))
         try? session.setStartTime(DateTime(date: startTime))
-        try? session.setTotalElapsedTime(Float64(endTime.timeIntervalSince(startTime)))
+        try? session.setTotalElapsedTime(Float64(max(0, endTime.timeIntervalSince(startTime))))
         try? session.setTotalTimerTime(Float64(trackpoints.count)) // Crude but reliable moving time
         try? session.setTotalDistance(Float64(totalDistance))
+        if userFTP > 0 {
+            try? session.setThresholdPower(UInt16(max(0, min(65535, Int(round(userFTP))))))
+        }
         try? session.setSport(Sport.cycling)
         try? session.setSubSport(SubSport.indoorCycling)
         try? session.setFirstLapIndex(0)
-        try? session.setNumLaps(UInt16(laps.count))
+        try? session.setNumLaps(UInt16(min(laps.count, Int(UInt16.max))))
         
-        let totalSpeeds = trackpoints.map { PhysicsUtilities.estimateSpeed(power: Double($0.power ?? 0), totalWeight: totalWeight) }
-        if !totalSpeeds.isEmpty {
-            try? session.setAvgSpeed(Float64(totalSpeeds.reduce(0, +) / Double(totalSpeeds.count)))
-            try? session.setMaxSpeed(Float64(totalSpeeds.max() ?? 0))
+        if !speeds.isEmpty {
+            try? session.setAvgSpeed(Float64(speeds.reduce(0, +) / Double(speeds.count)))
+            try? session.setMaxSpeed(Float64(speeds.max() ?? 0))
         }
         
         let pwrSamples = trackpoints.compactMap { $0.power }
@@ -205,6 +230,14 @@ class FitEncoder {
             let maxHR = hrSamples.max() ?? 0
             try? session.setAvgHeartRate(UInt8(max(0, min(255, avgHR))))
             try? session.setMaxHeartRate(UInt8(max(0, min(255, maxHR))))
+        }
+        
+        let cadSamples = trackpoints.compactMap { $0.cadence }
+        if !cadSamples.isEmpty {
+            let avgCad = cadSamples.reduce(0, +) / cadSamples.count
+            let maxCad = cadSamples.max() ?? 0
+            try? session.setAvgCadence(UInt8(max(0, min(255, avgCad))))
+            try? session.setMaxCadence(UInt8(max(0, min(255, maxCad))))
         }
         
         let lrSamples = trackpoints.compactMap { $0.powerBalance }
@@ -228,5 +261,14 @@ class FitEncoder {
         encoder.write(mesg: activity)
         
         return encoder.close()
+    }
+    
+    private func mapIntensity(_ type: WorkoutStepType) -> Intensity {
+        switch type {
+        case .warmup: return .warmup
+        case .work: return .active
+        case .recovery: return .recovery
+        case .cooldown: return .cooldown
+        }
     }
 }
