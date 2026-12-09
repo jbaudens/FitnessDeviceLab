@@ -55,16 +55,18 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
         iconName: "bicycle",
         colorName: "blue",
         pages: [
-            // Page 1: Ride Essentials (glanceable core metrics including live HR & Power)
-            DataPage(fields: [
-                .power3s, .currentHR, .cadence, .speed,
-                .lapAvgPower, .lapAvgHR, .avgPower, .distance
+            // Page 1: Pacing & Altitude — live actual + altitude-adjusted power, interval pacing, and session load
+            DataPage(title: "Pacing & Altitude", fields: [
+                .power3s, .slPower3s, .currentHR, .cadence,
+                .lapAvgPower, .lapSlAvgPower, .lapAvgHR, .avgPower,
+                .normalizedPower, .slNP, .intensityFactor, .tss
             ]),
-            // Page 2: Altitude & Lab Analysis
-            DataPage(fields: [
-                .slPower3s, .slAvgPower, .slNP,
-                .homePower3s, .powerBalance, .dfaAlpha1,
-                .normalizedPower, .intensityFactor, .tss
+            // Page 2: Deep Analysis — rolling power, efficiency, L/R balance, altitude baseline, HRV, and motion
+            DataPage(title: "Deep Analysis", fields: [
+                .power10s, .power30s, .wattsPerKg, .slWkg,
+                .powerBalance, .lapNP, .lapSlNP, .lapAvgCadence,
+                .slAvgPower, .localFTP, .slFTP, .altitude,
+                .dfaAlpha1, .avgHR, .speed, .distance
             ])
         ],
         graphs: [.workout]
@@ -75,10 +77,15 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
         iconName: "waveform.path.ecg",
         colorName: "purple",
         pages: [
-            DataPage(fields: [
-                .dfaAlpha1, .currentHR, .currentPower, .power3s,
-                .avgHR, .avgPower, .rmssd, .sdnn,
-                .lapAvgHR, .lapAvgPower, .lapTime, .distance
+            DataPage(title: "DFA & Pacing", fields: [
+                .dfaAlpha1, .currentHR, .power3s, .slPower3s,
+                .lapAvgPower, .lapSlAvgPower, .lapAvgHR, .avgHR,
+                .avgPower, .rmssd, .sdnn, .lapTime
+            ]),
+            DataPage(title: "HRV & Altitude", fields: [
+                .avnn, .pnn50, .maxHR, .normalizedPower,
+                .slNP, .intensityFactor, .tss, .localFTP,
+                .slFTP, .altitude, .cadence, .distance
             ])
         ],
         graphs: [.workout, .dfaAlpha1]
@@ -147,9 +154,23 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
 
 public struct DataPage: Identifiable, Codable, Hashable {
     public var id = UUID()
+    public var title: String
     public var fields: [DataFieldType]
     
-    public init(fields: [DataFieldType]) {
+    public init(id: UUID = UUID(), title: String = "", fields: [DataFieldType]) {
+        self.id = id
+        self.title = title
         self.fields = fields
+    }
+    
+    enum CodingKeys: String, CodingKey {
+        case id, title, fields
+    }
+    
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.fields = try container.decode([DataFieldType].self, forKey: .fields)
     }
 }

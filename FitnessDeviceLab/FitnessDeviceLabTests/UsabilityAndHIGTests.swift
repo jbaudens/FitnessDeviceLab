@@ -23,15 +23,143 @@ struct UsabilityAndHIGTests {
     
     // MARK: - Default Cycling Profile Glanceability
     
-    @Test func defaultCyclingProfileShowsLivePowerAndHeartRateOnPageOne() {
+    @Test func defaultCyclingProfileShowsLivePowerAltitudePowerAndHeartRateOnPageOne() throws {
         let profile = ActivityProfile.defaultProfile
         #expect(profile.pages.count >= 2)
+        #expect(profile.pages[0].title == "Pacing & Altitude")
         
         let primaryFields = profile.pages[0].fields
         #expect(primaryFields.contains(.power3s))
+        #expect(primaryFields.contains(.slPower3s))
         #expect(primaryFields.contains(.currentHR))
         #expect(primaryFields.contains(.cadence))
-        #expect(primaryFields.contains(.speed))
+        #expect(primaryFields.contains(.lapAvgPower))
+        #expect(primaryFields.contains(.lapSlAvgPower))
+        
+        // Verify DataPage Codable backwards compatibility when "title" is absent
+        let legacyJSON = Data("{\"id\":\"11111111-1111-1111-1111-111111111111\",\"fields\":[\"3s Power\",\"Heart Rate\"]}".utf8)
+        let decoded = try JSONDecoder().decode(DataPage.self, from: legacyJSON)
+        #expect(decoded.title == "")
+        #expect(decoded.fields == [.power3s, .currentHR])
+    }
+    
+    // MARK: - Altitude Reference & Coach Context
+    
+    @Test func altitudeReferenceMapsFieldsAndComputesCoachSummary() {
+        #expect(DataFieldType.slPower3s.resolved(for: .home) == .homePower3s)
+        #expect(DataFieldType.lapSlAvgPower.resolved(for: .home) == .lapHomeAvgPower)
+        #expect(DataFieldType.slNP.resolved(for: .home) == .homeNP)
+        #expect(DataFieldType.homePower3s.resolved(for: .seaLevel) == .slPower3s)
+        #expect(DataFieldType.lapHomeNP.resolved(for: .seaLevel) == .lapSlNP)
+        #expect(DataFieldType.currentHR.resolved(for: .home) == .currentHR)
+        
+        let seaLevelSummary = AltitudeContextSummary.compute(
+            currentAltitude: 0,
+            ftpAltitude: 0,
+            userFTP: 250,
+            reference: .seaLevel,
+            unitSystem: .metric
+        )
+        #expect(seaLevelSummary.isAtAltitude == false)
+        #expect(seaLevelSummary.capacityBadgeText == "Sea Level")
+        #expect(seaLevelSummary.localFTP == 250)
+        #expect(seaLevelSummary.referenceFTP == 250)
+        
+        // Training at 1600m when FTP (250W) was tested at sea level (0m)
+        let altitudeSummary = AltitudeContextSummary.compute(
+            currentAltitude: 1600,
+            ftpAltitude: 0,
+            userFTP: 250,
+            reference: .seaLevel,
+            unitSystem: .imperial
+        )
+        #expect(altitudeSummary.isAtAltitude == true)
+        #expect(altitudeSummary.elevationText.hasSuffix("ft"))
+        #expect(altitudeSummary.localFTP < 250)
+        #expect(altitudeSummary.referenceFTP == 250)
+        #expect(altitudeSummary.referenceFTPLabel == "SL FTP")
+        
+        // Home reference uses user's home FTP label
+        let homeSummary = AltitudeContextSummary.compute(
+            currentAltitude: 2500,
+            ftpAltitude: 1600,
+            userFTP: 250,
+            reference: .home,
+            unitSystem: .metric
+        )
+        #expect(homeSummary.referenceFTP == 250)
+        #expect(homeSummary.referenceFTPLabel == "Home FTP")
+        #expect(homeSummary.localFTP < 250)
+    }
+    
+    // MARK: - Dual Sensor Comparison Calculator & Overlay Metrics
+    
+    @Test func dualSensorComparisonBadgesFilterToSharedCapabilitiesAndComputeDeltas() {
+        let settings = MockSettingsProvider()
+        let recA = SessionRecorder(settings: settings)
+        let recB = SessionRecorder(settings: settings)
+        
+        let trainerA = MockTrainer(name: "Trainer A")
+        trainerA.capabilities = [.cyclingPower, .heartRate, .cadence]
+        trainerA.cyclingPower = 260
+        trainerA.heartRate = 152
+        trainerA.cadence = 90
+        
+        let hrmOnlyB = MockTrainer(name: "HRM B")
+        hrmOnlyB.capabilities = [.heartRate]
+        hrmOnlyB.heartRate = 150
+        hrmOnlyB.cyclingPower = nil
+        hrmOnlyB.cadence = nil
+        
+        recA.powerSource = PowerSensor(peripheral: trainerA)
+        recA.hrSource = HeartRateSensor(peripheral: trainerA)
+        recA.cadenceSource = CadenceSensor(peripheral: trainerA)
+        recB.hrSource = HeartRateSensor(peripheral: hrmOnlyB)
+        
+        // Set B has no power meter -> only HR Δ badge should appear (no misleading power delta)
+        let hrOnlyBadges = SensorComparisonCalculator.liveBadges(recorderA: recA, recorderB: recB)
+        #expect(hrOnlyBadges.map(\.id) == ["hr"])
+        #expect(hrOnlyBadges[0].primaryText == "+2")
+        #expect(hrOnlyBadges[0].severity == .good)
+        
+        // Add Power to Set B -> power badges appear alongside HR
+        let powerB = MockTrainer(name: "Pedals B")
+        powerB.capabilities = [.cyclingPower, .cadence]
+        powerB.cyclingPower = 250
+        powerB.cadence = 88
+        recB.powerSource = PowerSensor(peripheral: powerB)
+        recB.cadenceSource = CadenceSensor(peripheral: powerB)
+        
+        let dualBadges = SensorComparisonCalculator.liveBadges(recorderA: recA, recorderB: recB)
+        #expect(dualBadges.map(\.id) == ["pwr3s", "lapPwr", "avgPwr", "hr", "cad"])
+        #expect(dualBadges[0].primaryText == "+10W")
+        #expect(dualBadges[0].secondaryText == "+4.0%")
+        #expect(dualBadges[0].severity == .caution)
+        
+        // Row-level field deltas & severity thresholds
+        let goodPower = SensorComparisonCalculator.fieldDelta(field: .power3s, valueA: 252, valueB: 250)
+        #expect(goodPower.text == "+2W (+0.8%)")
+        #expect(goodPower.severity == .good)
+        
+        let divergentPower = SensorComparisonCalculator.fieldDelta(field: .lapSlAvgPower, valueA: 270, valueB: 250)
+        #expect(divergentPower.text == "+20W (+8.0%)")
+        #expect(divergentPower.severity == .divergent)
+        
+        let sharedEnv = SensorComparisonCalculator.fieldDelta(field: .altitude, valueA: 1600, valueB: 1600)
+        #expect(sharedEnv.text == "--")
+        #expect(sharedEnv.severity == .neutral)
+        
+        let lapBadge = SensorComparisonCalculator.lapPowerDeltaBadge(avgPowerA: 255, avgPowerB: 250)
+        #expect(lapBadge?.text == "Δ +5W (+2.0%)")
+        #expect(lapBadge?.severity == .caution)
+        
+        // Dual overlay metric availability & extraction
+        let metrics = DualOverlayMetric.availableMetrics(recorderA: recA, recorderB: recB)
+        #expect(metrics == [.power, .heartRate, .cadence])
+        let pt = Trackpoint(time: Date(), hr: 155, power: 265, cadence: 92)
+        #expect(DualOverlayMetric.power.value(from: pt) == 265)
+        #expect(DualOverlayMetric.heartRate.value(from: pt) == 155)
+        #expect(DualOverlayMetric.cadence.value(from: pt) == 92)
     }
     
     // MARK: - Metric & Imperial Unit Formatting
