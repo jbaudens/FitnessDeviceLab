@@ -42,7 +42,7 @@ struct WorkoutLibraryView: View {
                             vm.selectedMetricFilter = nil
                         }
                         
-                        FilterBadge(name: "Power Only", color: .yellow, isSelected: vm.selectedMetricFilter == .power) {
+                        FilterBadge(name: "Power Only", color: .powerAccent, isSelected: vm.selectedMetricFilter == .power) {
                             vm.selectedMetricFilter = .power
                         }
                         

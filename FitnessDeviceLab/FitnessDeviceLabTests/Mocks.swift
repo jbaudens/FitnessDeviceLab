@@ -12,6 +12,9 @@ class MockSettingsProvider: SettingsProvider {
     var userWeight: Double = 75.0
     var ftpAltitude: Double = 0.0
     var geminiApiKey: String? = nil
+    var unitSystem: UnitSystem = .metric
+    var audioCuesEnabled: Bool = false
+    var autoStartOnPedaling: Bool = false
     var metricsSettings: MetricsSettings {
         MetricsSettings(userFTP: userFTP, userWeight: userWeight, ftpAltitude: ftpAltitude)
     }

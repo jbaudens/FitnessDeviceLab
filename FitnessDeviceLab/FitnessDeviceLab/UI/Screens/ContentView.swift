@@ -12,19 +12,39 @@ struct ContentView: View {
     @Environment(ErrorManager.self) private var errorManager
 
     var body: some View {
-        Group {
-            if horizontalSizeClass == .compact {
-                tabRoot
-            } else {
-                splitRoot
+        ZStack(alignment: .top) {
+            Group {
+                if horizontalSizeClass == .compact {
+                    tabRoot
+                } else {
+                    splitRoot
+                }
+            }
+            
+            // Non-blocking error banner during active workouts so transient BLE hiccups never block the cockpit
+            if workoutPlayerViewModel.isActiveState, let activeError = errorManager.currentError {
+                activeWorkoutErrorBanner(error: activeError)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(10)
             }
         }
-        .onChange(of: workoutPlayerViewModel.isActiveState) { _, isActive in
+        .animation(.spring(response: 0.3), value: errorManager.currentErrorID)
+        .onChange(of: workoutPlayerViewModel.isActiveState, initial: true) { _, isActive in
             navigationManager.isWorkoutActive = isActive
+            ScreenWakeManager.shared.setKeepAwake(isActive)
+        }
+        .task(id: errorManager.currentErrorID) {
+            guard workoutPlayerViewModel.isActiveState, errorManager.currentError != nil else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            errorManager.dismiss()
         }
         .alert(
-            item: Binding(
-                get: { errorManager.currentError.map { IdentifiableError(id: errorManager.currentErrorID, error: $0) } },
+            item: Binding<IdentifiableError?>(
+                get: {
+                    guard !workoutPlayerViewModel.isActiveState else { return nil }
+                    return errorManager.currentError.map { IdentifiableError(id: errorManager.currentErrorID, error: $0) }
+                },
                 set: { _ in errorManager.dismiss() }
             )
         ) { wrapper in
@@ -34,6 +54,37 @@ struct ContentView: View {
                 dismissButton: .default(Text("OK"))
             )
         }
+    }
+    
+    @ViewBuilder
+    private func activeWorkoutErrorBanner(error: AppError) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.white)
+            Text(error.localizedDescription)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button {
+                errorManager.dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss error")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.red.opacity(0.92))
+        .cornerRadius(14)
+        .shadow(color: .black.opacity(0.2), radius: 6, y: 3)
+        .padding(.horizontal)
+        .padding(.top, 8)
     }
 
     private var compactTabSelection: Binding<AppTab> {
@@ -65,7 +116,10 @@ struct ContentView: View {
 
             // Tab 3: Workout
             NavigationStack {
-                WorkoutPlayerView(viewModel: workoutPlayerViewModel)
+                WorkoutPlayerView(
+                    viewModel: workoutPlayerViewModel,
+                    onNavigateToDevices: { navigationManager.selectedTab = .devices }
+                )
             }
             .tabItem {
                 Label("Workout", systemImage: "play.circle")
@@ -118,7 +172,10 @@ struct ContentView: View {
             libraryTab
         case .workout:
             NavigationStack {
-                WorkoutPlayerView(viewModel: workoutPlayerViewModel)
+                WorkoutPlayerView(
+                    viewModel: workoutPlayerViewModel,
+                    onNavigateToDevices: { navigationManager.selectedTab = .devices }
+                )
             }
         case .settings:
             NavigationStack {
@@ -172,6 +229,9 @@ struct ContentView: View {
                                 workoutManager.selectedWorkout = nil
                             }
                             navigationManager.libraryPath = NavigationPath()
+                        },
+                        onOpenSettings: {
+                            navigationManager.selectedTab = .settings
                         }
                     )
                 }

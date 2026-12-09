@@ -12,6 +12,11 @@ public class BluetoothManager: NSObject {
     
     // Changed to a stored property so @Observable can track changes effectively
     public var peripherals: [any SensorPeripheral] = []
+    public var connectingPeripheralIDs: Set<UUID> = []
+    
+    public func isConnecting(_ peripheral: any SensorPeripheral) -> Bool {
+        connectingPeripheralIDs.contains(peripheral.id)
+    }
     
     // MARK: - Internal State
     private let realDriver: RealBluetoothDriver
@@ -32,6 +37,7 @@ public class BluetoothManager: NSObject {
             let oldState = self.state
             self.state = self.realDriver.state
             self.isScanning = self.realDriver.isScanning
+            self.connectingPeripheralIDs = self.realDriver.pendingConnectionIDs
             self.refreshCombinedPeripherals()
             
             // Report errors if state changed to a failure state
@@ -163,6 +169,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
         if let disc = peripheral as? DiscoveredPeripheral {
             pendingConnectionIDs.insert(disc.id)
             centralManager?.connect(disc.peripheral, options: nil)
+            onUpdate?()
         }
     }
     
@@ -171,6 +178,7 @@ internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
             disc.expectedDisconnect = true
             pendingConnectionIDs.remove(disc.id)
             centralManager?.cancelPeripheralConnection(disc.peripheral)
+            onUpdate?()
         }
     }
     

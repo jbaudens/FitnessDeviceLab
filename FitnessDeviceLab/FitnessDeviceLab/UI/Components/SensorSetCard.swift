@@ -48,7 +48,7 @@ struct SensorSetCard: View {
                     Label {
                         Text("Power Meter").font(.subheadline)
                     } icon: {
-                        Image(systemName: "bolt.fill").foregroundColor(.yellow)
+                        Image(systemName: "bolt.fill").foregroundColor(.powerAccent)
                     }
                     Spacer()
                     Picker("Power", selection: $recorder.powerSource) {

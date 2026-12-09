@@ -31,24 +31,24 @@ struct WorkoutTargetHeader: View {
                             
                             VStack(alignment: .leading, spacing: 0) {
                                 Text("LAP \(max(1, workoutManager.laps.count))")
-                                    .font(.system(size: 8, weight: .black))
+                                    .font(.caption2.weight(.black))
                                     .foregroundColor(.blue)
                                 Text(formatDuration(workoutManager.laps.last?.duration ?? 0))
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .font(.caption2.monospaced().weight(.bold))
                                     .foregroundColor(.secondary)
                             }
                         }
                         Text("REMAINING IN STEP")
-                            .font(.system(size: 8, weight: .black))
+                            .font(.caption2.weight(.bold))
                             .foregroundColor(.secondary)
                     }
                     
                     Spacer()
                     
                     // Session Progress in Middle (Streamlined)
-                    VStack(spacing: 2) {
+                    VStack(spacing: 3) {
                         Text("\(formatDuration(workoutManager.workoutElapsedTime)) / \(formatDuration(workout.totalDuration))")
-                            .font(.system(size: 12, weight: .black, design: .monospaced))
+                            .font(.caption.monospaced().weight(.bold))
                             .foregroundColor(.primary)
                         
                         let progress = workout.totalDuration > 0
@@ -62,7 +62,7 @@ struct WorkoutTargetHeader: View {
                         let remaining = workout.totalDuration - workoutManager.workoutElapsedTime
                         let estimatedEnd = Date().addingTimeInterval(remaining)
                         Text("ETA: \(timeFormatter.string(from: estimatedEnd))")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.caption2.weight(.semibold))
                             .foregroundColor(.secondary)
                     }
                     
@@ -88,7 +88,7 @@ struct WorkoutTargetHeader: View {
                                     .font(.system(size: 32, weight: .bold, design: .rounded))
                                     .foregroundColor(WorkoutZone.forHRIntensity(currentIntensity).color)
                                 Text("GOAL BPM")
-                                    .font(.system(size: 8, weight: .black))
+                                    .font(.caption2.weight(.bold))
                                     .foregroundColor(.secondary)
                             }
 
@@ -98,7 +98,7 @@ struct WorkoutTargetHeader: View {
                                         .font(.system(size: 20, weight: .bold, design: .rounded))
                                         .foregroundColor(.secondary)
                                     Text("TARGET W")
-                                        .font(.system(size: 8, weight: .black))
+                                        .font(.caption2.weight(.bold))
                                         .foregroundColor(.secondary)
                                 }
                             }
@@ -111,7 +111,7 @@ struct WorkoutTargetHeader: View {
                                     .font(.system(size: 32, weight: .bold, design: .rounded))
                                     .foregroundColor(WorkoutZone.forIntensity(currentIntensity).color)
                                 Text("TARGET WATTS")
-                                    .font(.system(size: 8, weight: .black))
+                                    .font(.caption2.weight(.bold))
                                     .foregroundColor(.secondary)
                             }
                         } else {
@@ -120,7 +120,7 @@ struct WorkoutTargetHeader: View {
                                     .font(.system(size: 32, weight: .bold, design: .rounded))
                                     .foregroundColor(.secondary)
                                 Text("FINISHED")
-                                    .font(.system(size: 8, weight: .black))
+                                    .font(.caption2.weight(.bold))
                                     .foregroundColor(.secondary)
                             }
                         }
@@ -138,13 +138,13 @@ struct WorkoutTargetHeader: View {
                     Spacer()
                     if let hrPct = nextStep.targetHeartRatePercent {
                         let nextHR = Int(round(hrPct * scale * Double(workoutManager.settings.userLTHR)))
-                        Text("Next: \(nextHR)bpm (\(Int(round(hrPct * scale * 100)))%) for \(nextDurationText)")
-                            .font(.system(size: 9, weight: .medium))
+                        Text("Next: \(nextHR) bpm (\(Int(round(hrPct * scale * 100)))%) for \(nextDurationText)")
+                            .font(.caption2.weight(.medium))
                             .foregroundColor(.secondary)
                     } else {
                         let nextWatts = Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * workoutManager.settings.userFTP))
                         Text("Next: \(nextWatts)W (\(Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * 100)))%) for \(nextDurationText)")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.caption2.weight(.medium))
                             .foregroundColor(.secondary)
                     }
                 }

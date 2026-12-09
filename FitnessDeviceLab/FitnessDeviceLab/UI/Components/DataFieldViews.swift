@@ -223,6 +223,10 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
     }
     
     var unit: String {
+        unit(for: .metric)
+    }
+    
+    func unit(for unitSystem: UnitSystem) -> String {
         switch self {
         case .currentHR, .avgHR, .maxHR, .minHR, .lapAvgHR, .lapMaxHR, .lapMinHR: return "bpm"
         case .dfaAlpha1: return "idx"
@@ -233,9 +237,9 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         case .tss, .slTSS, .homeTSS, .lapTSS, .lapSlTSS, .lapHomeTSS: return "TSS"
         case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence: return "rpm"
         case .powerBalance: return "%L"
-        case .altitude: return "m"
-        case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed: return "km/h"
-        case .distance, .lapDistance: return "km"
+        case .altitude: return unitSystem == .imperial ? "ft" : "m"
+        case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed: return unitSystem == .imperial ? "mph" : "km/h"
+        case .distance, .lapDistance: return unitSystem == .imperial ? "mi" : "km"
         case .lapTime: return ""
         case .wattsPerKg, .slWkg, .homeWkg, .lapSlWkg, .lapHomeWkg: return "W/kg"
         }
@@ -251,21 +255,31 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         case .powerBalance: return .orange
         case .altitude: return .green
         case .lapTime: return .secondary
-        default: return .yellow
+        default: return .powerAccent
         }
     }
     
-    func format(_ value: Double) -> String {
+    func format(_ value: Double, unitSystem: UnitSystem = .metric) -> String {
         switch self {
-        case .dfaAlpha1, .intensityFactor, .wattsPerKg, .slWkg, .homeWkg, .slIF, .homeIF, .lapIF, .lapSlIF, .lapHomeIF, .lapSlWkg, .lapHomeWkg: return String(format: "%.2f", value)
-        case .tss, .slTSS, .homeTSS, .lapTSS, .lapSlTSS, .lapHomeTSS: return String(format: "%.1f", value)
-        case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed: return String(format: "%.1f", value * 3.6)
-        case .distance, .lapDistance: return String(format: "%.2f", value / 1000.0)
+        case .dfaAlpha1, .intensityFactor, .wattsPerKg, .slWkg, .homeWkg, .slIF, .homeIF, .lapIF, .lapSlIF, .lapHomeIF, .lapSlWkg, .lapHomeWkg:
+            return String(format: "%.2f", value)
+        case .tss, .slTSS, .homeTSS, .lapTSS, .lapSlTSS, .lapHomeTSS:
+            return String(format: "%.1f", value)
+        case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed:
+            let factor = unitSystem == .imperial ? 2.236936 : 3.6
+            return String(format: "%.1f", value * factor)
+        case .distance, .lapDistance:
+            let divisor = unitSystem == .imperial ? 1609.344 : 1000.0
+            return String(format: "%.2f", value / divisor)
+        case .altitude:
+            let displayVal = unitSystem == .imperial ? value * 3.28084 : value
+            return String(format: "%.0f", displayVal)
         case .lapTime:
             let m = Int(value) / 60
             let s = Int(value) % 60
             return String(format: "%d:%02d", m, s)
-        default: return String(format: "%.0f", value)
+        default:
+            return String(format: "%.0f", value)
         }
     }
 }
@@ -301,35 +315,41 @@ struct DataFieldDisplayView: View {
     
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 4) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .foregroundColor(.secondary)
                     .textCase(.uppercase)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 
                 HStack(alignment: .lastTextBaseline, spacing: 2) {
                     Text(value)
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .font(.system(.title3, design: .rounded).weight(.bold))
+                        .monospacedDigit()
                         .foregroundColor(color)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     
                     Text(unit)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.caption2.weight(.semibold))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .padding(.horizontal, 10)
         .background(color.opacity(0.08))
         .cornerRadius(8)
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(color.opacity(0.15), lineWidth: 0.5)
+                .stroke(color.opacity(0.18), lineWidth: 0.75)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+        .accessibilityValue(unit.isEmpty ? value : "\(value) \(unit)")
     }
 }
 
@@ -342,14 +362,14 @@ struct DataFieldTile: View {
         DataFieldDisplayView(
             label: type.rawValue,
             value: valueText,
-            unit: type.unit,
+            unit: type.unit(for: settings.unitSystem),
             color: type.color
         )
     }
     
     private var valueText: String {
         guard let val = type.value(for: engine, settings: settings) else { return "--" }
-        return type.format(val)
+        return type.format(val, unitSystem: settings.unitSystem)
     }
 }
 

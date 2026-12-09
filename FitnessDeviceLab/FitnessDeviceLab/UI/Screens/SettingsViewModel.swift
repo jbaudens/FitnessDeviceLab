@@ -27,6 +27,9 @@ public class SettingsViewModel {
         settings.setFTPAltitude(0)
         settings.setAltitudeOverride(nil)
         settings.setGeminiApiKey(nil)
+        settings.setUnitSystem(.metric)
+        settings.setAudioCuesEnabled(true)
+        settings.setAutoStartOnPedaling(false)
         useAltitudeOverride = false
     }
 }

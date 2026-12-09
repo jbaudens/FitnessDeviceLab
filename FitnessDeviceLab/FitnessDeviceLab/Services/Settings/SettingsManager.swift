@@ -10,6 +10,9 @@ public protocol SettingsProvider: AnyObject, Observation.Observable {
     var userWeight: Double { get }
     var ftpAltitude: Double { get }
     var geminiApiKey: String? { get }
+    var unitSystem: UnitSystem { get }
+    var audioCuesEnabled: Bool { get }
+    var autoStartOnPedaling: Bool { get }
     var metricsSettings: MetricsSettings { get }
 }
 
@@ -87,6 +90,24 @@ public class SettingsManager: SettingsProvider {
         }
     }
 
+    public var unitSystem: UnitSystem {
+        didSet {
+            defaults.set(unitSystem.rawValue, forKey: "unitSystem")
+        }
+    }
+
+    public var audioCuesEnabled: Bool {
+        didSet {
+            defaults.set(audioCuesEnabled, forKey: "audioCuesEnabled")
+        }
+    }
+
+    public var autoStartOnPedaling: Bool {
+        didSet {
+            defaults.set(autoStartOnPedaling, forKey: "autoStartOnPedaling")
+        }
+    }
+
     public var metricsSettings: MetricsSettings {
         MetricsSettings(userFTP: userFTP, userWeight: userWeight, ftpAltitude: ftpAltitude)
     }
@@ -100,6 +121,9 @@ public class SettingsManager: SettingsProvider {
     public func setUserWeight(_ value: Double) { userWeight = value }
     public func setFTPAltitude(_ value: Double) { ftpAltitude = value }
     public func setGeminiApiKey(_ value: String?) { geminiApiKey = value }
+    public func setUnitSystem(_ value: UnitSystem) { unitSystem = value }
+    public func setAudioCuesEnabled(_ value: Bool) { audioCuesEnabled = value }
+    public func setAutoStartOnPedaling(_ value: Bool) { autoStartOnPedaling = value }
 
     public init() {
         self.geminiApiKey = KeychainHelper.readString(service: "com.fitnessdevicelab.gemini", account: "api_key")
@@ -121,5 +145,16 @@ public class SettingsManager: SettingsProvider {
         
         let savedFTPAlt = defaults.double(forKey: "ftpAltitude")
         self.ftpAltitude = savedFTPAlt // Can be 0
+        
+        let savedUnitRaw = defaults.string(forKey: "unitSystem")
+        self.unitSystem = savedUnitRaw.flatMap(UnitSystem.init(rawValue:)) ?? .metric
+        
+        if defaults.object(forKey: "audioCuesEnabled") != nil {
+            self.audioCuesEnabled = defaults.bool(forKey: "audioCuesEnabled")
+        } else {
+            self.audioCuesEnabled = true
+        }
+        
+        self.autoStartOnPedaling = defaults.bool(forKey: "autoStartOnPedaling")
     }
 }

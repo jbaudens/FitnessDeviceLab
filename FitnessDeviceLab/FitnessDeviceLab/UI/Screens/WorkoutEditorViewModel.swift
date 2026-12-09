@@ -17,22 +17,87 @@ public class WorkoutEditorViewModel {
     private let repository: WorkoutRepository
     public let isNewWorkout: Bool
     
+    private struct EditorSnapshot: Equatable {
+        let name: String
+        let description: String
+        let steps: [WorkoutStep]
+    }
+    
+    private var initialSnapshot: EditorSnapshot
+    private var undoStack: [EditorSnapshot] = []
+    private var redoStack: [EditorSnapshot] = []
+    private let maxUndoHistory = 40
+    
+    public var canUndo: Bool { !undoStack.isEmpty }
+    public var canRedo: Bool { !redoStack.isEmpty }
+    
+    public var hasUnsavedChanges: Bool {
+        currentSnapshot != initialSnapshot
+    }
+    
+    private var currentSnapshot: EditorSnapshot {
+        EditorSnapshot(name: name, description: description, steps: steps)
+    }
+    
     public init(workout: StructuredWorkout? = nil, repository: WorkoutRepository = .shared) {
         self.repository = repository
+        let initialName: String
+        let initialDescription: String
+        let initialSteps: [WorkoutStep]
         if let workout = workout {
             self.id = workout.id
-            self.name = workout.name
-            self.description = workout.description
-            self.steps = workout.steps
+            initialName = workout.name
+            initialDescription = workout.description
+            initialSteps = workout.steps
             self.isNewWorkout = false
         } else {
             self.id = UUID()
-            self.name = "New Workout"
-            self.description = ""
-            self.steps = []
+            initialName = "New Workout"
+            initialDescription = ""
+            initialSteps = []
             self.isNewWorkout = true
         }
+        self.name = initialName
+        self.description = initialDescription
+        self.steps = initialSteps
+        self.initialSnapshot = EditorSnapshot(name: initialName, description: initialDescription, steps: initialSteps)
         self.selectedStepID = nil
+    }
+    
+    /// Records the current draft state onto the undo stack prior to a mutation.
+    public func recordUndoSnapshot() {
+        let snapshot = currentSnapshot
+        if undoStack.last == snapshot { return }
+        undoStack.append(snapshot)
+        if undoStack.count > maxUndoHistory {
+            undoStack.removeFirst()
+        }
+        redoStack.removeAll()
+    }
+    
+    /// Restores the most recent state from the undo stack.
+    public func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(currentSnapshot)
+        applySnapshot(previous)
+    }
+    
+    /// Reapplies the most recently undone state.
+    public func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(currentSnapshot)
+        applySnapshot(next)
+    }
+    
+    private func applySnapshot(_ snapshot: EditorSnapshot) {
+        name = snapshot.name
+        description = snapshot.description
+        steps = snapshot.steps
+        let validIDs = Set(steps.map(\.id))
+        selectedStepIDs = selectedStepIDs.intersection(validIDs)
+        if let currentID = selectedStepID, !validIDs.contains(currentID) {
+            selectedStepID = selectedStepIDs.first
+        }
     }
     
     public func enableAssistant(settings: SettingsProvider, apiKey: String) {
@@ -71,6 +136,7 @@ public class WorkoutEditorViewModel {
         } else {
             repository.update(workout)
         }
+        initialSnapshot = currentSnapshot
     }
     
     public func deleteWorkout() {
@@ -79,6 +145,7 @@ public class WorkoutEditorViewModel {
     }
     
     public func addStep(_ step: WorkoutStep) {
+        recordUndoSnapshot()
         steps.append(step)
         selectedStepID = step.id
         selectedStepIDs = [step.id]
@@ -91,6 +158,7 @@ public class WorkoutEditorViewModel {
     public func duplicateSteps(ids: Set<UUID>) {
         let sortedIndices = ids.compactMap { id in steps.firstIndex(where: { $0.id == id }) }.sorted()
         guard let lastIndex = sortedIndices.last else { return }
+        recordUndoSnapshot()
         
         let originalSteps = sortedIndices.map { steps[$0] }
         let copies = originalSteps.map { original in
@@ -116,6 +184,8 @@ public class WorkoutEditorViewModel {
     }
     
     public func deleteSteps(ids: Set<UUID>) {
+        guard steps.contains(where: { ids.contains($0.id) }) else { return }
+        recordUndoSnapshot()
         steps.removeAll(where: { ids.contains($0.id) })
         if ids.contains(selectedStepID ?? UUID()) {
             selectedStepID = nil
@@ -126,6 +196,7 @@ public class WorkoutEditorViewModel {
     public func moveStepsLeft(ids: Set<UUID>) {
         let sortedIndices = ids.compactMap { id in steps.firstIndex(where: { $0.id == id }) }.sorted()
         guard let first = sortedIndices.first, first > 0 else { return }
+        recordUndoSnapshot()
         
         withAnimation {
             for index in sortedIndices {
@@ -137,6 +208,7 @@ public class WorkoutEditorViewModel {
     public func moveStepsRight(ids: Set<UUID>) {
         let sortedIndices = ids.compactMap { id in steps.firstIndex(where: { $0.id == id }) }.sorted(by: >)
         guard let last = sortedIndices.first, last < steps.count - 1 else { return }
+        recordUndoSnapshot()
         
         withAnimation {
             for index in sortedIndices {

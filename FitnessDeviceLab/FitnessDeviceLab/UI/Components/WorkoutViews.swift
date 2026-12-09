@@ -288,7 +288,7 @@ struct GrowingPerformanceChart: View {
                         y: .value("Power", min(Double(pwr), 1600)),
                         series: .value("Metric", "Power")
                     )
-                    .foregroundStyle(Color.yellow)
+                    .foregroundStyle(Color.powerAccent)
                 }
                 
                 if let cad = pt.cadence {
@@ -338,7 +338,7 @@ struct PerformanceChart: View {
                         y: .value("Power", min(Double(pwr), 1600)),
                         series: .value("Metric", "Power")
                     )
-                    .foregroundStyle(Color.yellow)
+                    .foregroundStyle(Color.powerAccent)
                 }
                 
                 if let cad = pt.cadence {
@@ -398,14 +398,14 @@ struct WorkoutRowView: View {
                         
                         if workout.isHybrid {
                             HStack(spacing: 4) {
-                                Image(systemName: "bolt.fill").foregroundColor(.yellow)
+                                Image(systemName: "bolt.fill").foregroundColor(.powerAccent)
                                 Image(systemName: "heart.fill").foregroundColor(.red)
                                 Text("Hybrid")
                             }
                             .imageScale(.small)
                         } else {
                             Label(workout.primaryMetric.rawValue, systemImage: workout.primaryMetric == .power ? "bolt.fill" : "heart.fill")
-                                .foregroundColor(workout.primaryMetric == .power ? .yellow : .red)
+                                .foregroundColor(workout.primaryMetric == .power ? .powerAccent : .red)
                                 .imageScale(.small)
                         }
                     }
@@ -490,11 +490,11 @@ struct DFAAlpha1ChartView: View {
 struct GraphLegend: View {
     var body: some View {
         HStack(spacing: 12) {
-            LegendItem(label: "Power", icon: "bolt.fill", color: .yellow)
+            LegendItem(label: "Power", icon: "bolt.fill", color: .powerAccent)
             LegendItem(label: "Cadence", icon: "bicycle", color: .blue)
             LegendItem(label: "HR", icon: "heart.fill", color: .red)
         }
-        .font(.system(size: 8, weight: .black))
+        .font(.caption2.weight(.bold))
     }
 }
 

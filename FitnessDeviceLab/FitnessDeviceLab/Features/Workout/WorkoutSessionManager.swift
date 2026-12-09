@@ -40,6 +40,7 @@ public class WorkoutSessionManager {
     public var timeInStep: TimeInterval = 0
     public var currentTargetPower: Int? = nil
     public var currentTargetHR: Int? = nil
+    private var lastCountdownSecond: Int? = nil
     
     let lapManager = LapManager()
     public var laps: [Lap] { lapManager.laps }
@@ -106,6 +107,7 @@ public class WorkoutSessionManager {
         timeInStep = 0
         currentTargetPower = nil
         currentTargetHR = nil
+        lastCountdownSecond = nil
         workoutDifficultyScale = 1.0
         isPaused = false
         isRecording = false
@@ -189,6 +191,7 @@ public class WorkoutSessionManager {
         guard isRecording, !isPaused else { return }
         let currentStepType = currentWorkoutStep?.type ?? .work
         lapManager.startNewLap(type: currentStepType, at: currentNominalTime())
+        WorkoutFeedback.lap(audioEnabled: settings.audioCuesEnabled)
     }
     
     private func currentNominalTime(fallback now: Date = Date()) -> Date {
@@ -267,6 +270,15 @@ public class WorkoutSessionManager {
         
         guard isLoaded else { return }
         
+        // Auto-start recording when pedaling is detected (if enabled in Settings)
+        if !isRecording && settings.autoStartOnPedaling {
+            let activePower = (recorderA.powerSource?.cyclingPower ?? 0) + (recorderB.powerSource?.cyclingPower ?? 0)
+            let activeCadence = (recorderA.cadenceSource?.cadence ?? 0) + (recorderB.cadenceSource?.cadence ?? 0)
+            if activePower > 0 || activeCadence > 0 {
+                startRecording()
+            }
+        }
+        
         if isRecording && !isPaused {
             let delta = max(0.0, workoutElapsedTime - lastRecordedElapsedTime)
             lastRecordedElapsedTime = workoutElapsedTime
@@ -279,6 +291,14 @@ public class WorkoutSessionManager {
         
         if output.didTransitionStep && isRecording && !isPaused {
             lapManager.startNewLap(type: output.currentStep?.type ?? .work, at: nominalTime)
+            lastCountdownSecond = nil
+            WorkoutFeedback.stepTransition(audioEnabled: settings.audioCuesEnabled)
+        } else if isRecording && !isPaused, let step = output.currentStep, output.nextStep != nil {
+            let remaining = Int(ceil(step.duration - output.timeInStep))
+            if (1...3).contains(remaining) && lastCountdownSecond != remaining {
+                lastCountdownSecond = remaining
+                WorkoutFeedback.countdownTick(audioEnabled: settings.audioCuesEnabled)
+            }
         }
         
         // 2. Pulse both recorders using the aligned nominal time and up-to-date lap state

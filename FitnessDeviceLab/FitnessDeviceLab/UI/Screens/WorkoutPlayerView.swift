@@ -2,9 +2,10 @@ import SwiftUI
 
 struct WorkoutPlayerView: View {
     @Bindable var viewModel: WorkoutPlayerViewModel
+    var onNavigateToDevices: (() -> Void)? = nil
     
     var body: some View {
-        WorkoutPlayerContentView(viewModel: viewModel)
+        WorkoutPlayerContentView(viewModel: viewModel, onNavigateToDevices: onNavigateToDevices)
     }
 }
 
@@ -225,56 +226,19 @@ struct WorkoutPlayerView: View {
 
 struct WorkoutPlayerContentView: View {
     @Bindable var viewModel: WorkoutPlayerViewModel
+    var onNavigateToDevices: (() -> Void)? = nil
+    @State private var summaryRecorderSelection: Int = 0
+    
+    private var connectedPeripheralIDs: [UUID] {
+        viewModel.bluetoothManager.peripherals
+            .filter(\.isConnected)
+            .map(\.id)
+    }
     
     var body: some View {
         Group {
             if viewModel.isSummaryState {
-                VStack {
-                    Spacer()
-                    let primaryRecorder = viewModel.workoutManager.recorderA.hasAnySensor ? viewModel.workoutManager.recorderA : viewModel.workoutManager.recorderB
-                    SessionSummaryCard(files: viewModel.workoutManager.exportedFiles, engine: primaryRecorder.engine)
-                        .padding()
-                    
-                    if viewModel.workoutManager.recorderA.hasAnySensor && viewModel.workoutManager.recorderB.hasAnySensor {
-                        Button {
-                            viewModel.showingComparison = true
-                        } label: {
-                            Label("Compare Sensors", systemImage: "chart.bar.xaxis")
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.blue)
-                        .padding(.horizontal)
-                    }
-                    
-                    Button(role: .destructive) {
-                        viewModel.showingDiscardConfirmation = true
-                    } label: {
-                        Label("Discard Session", systemImage: "trash")
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                    }
-                    .buttonStyle(.bordered)
-                    .padding(.horizontal)
-                    .alert("Discard Session?", isPresented: $viewModel.showingDiscardConfirmation) {
-                        Button("Cancel", role: .cancel) { }
-                        Button("Discard", role: .destructive) {
-                            viewModel.discardSession()
-                        }
-                    } message: {
-                        Text("This will permanently delete the current session data and return to setup.")
-                    }
-                    
-                    Spacer()
-                }
-                .navigationTitle("Session Summary")
-                .sheet(isPresented: $viewModel.showingComparison) {
-                    DualPowerComparisonView(
-                        recorderA: viewModel.workoutManager.recorderA,
-                        recorderB: viewModel.workoutManager.recorderB
-                    )
-                }
+                summaryView
             } else if viewModel.workoutManager.isSaving {
                 VStack(spacing: 20) {
                     ProgressView()
@@ -294,10 +258,113 @@ struct WorkoutPlayerContentView: View {
                 setupView
             }
         }
+        .onAppear {
+            viewModel.applyRememberedAndAutoAssignSensors()
+        }
+        .onChange(of: connectedPeripheralIDs) { oldIDs, newIDs in
+            if newIDs.count > oldIDs.count {
+                viewModel.allowAutoAssignAgain()
+            }
+            viewModel.applyRememberedAndAutoAssignSensors()
+        }
+    }
+    
+    private var summaryView: some View {
+        let hasA = viewModel.workoutManager.recorderA.hasAnySensor
+        let hasB = viewModel.workoutManager.recorderB.hasAnySensor
+        let bothActive = hasA && hasB
+        let selectedRecorder: SessionRecorder = {
+            if bothActive {
+                return summaryRecorderSelection == 0 ? viewModel.workoutManager.recorderA : viewModel.workoutManager.recorderB
+            }
+            return hasA ? viewModel.workoutManager.recorderA : viewModel.workoutManager.recorderB
+        }()
+        
+        return ScrollView {
+            VStack(spacing: 16) {
+                if bothActive {
+                    Picker("Summary Set", selection: $summaryRecorderSelection) {
+                        Text("Set A").tag(0)
+                        Text("Set B").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                }
+                
+                SessionSummaryCard(files: viewModel.workoutManager.exportedFiles, engine: selectedRecorder.engine)
+                    .padding(.horizontal)
+                
+                if bothActive {
+                    Button {
+                        viewModel.showingComparison = true
+                    } label: {
+                        Label("Compare Sensors", systemImage: "chart.bar.xaxis")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                    .padding(.horizontal)
+                }
+                
+                // Primary non-destructive Done exit (keeps files saved on disk)
+                Button {
+                    viewModel.completeSummary()
+                } label: {
+                    Label("Done (Keep Files)", systemImage: "checkmark.circle.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .padding(.horizontal)
+                .accessibilityIdentifier("summary_done_button")
+                
+                Text("Saved .FIT and .TCX files remain in your app's Documents folder.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                
+                Button(role: .destructive) {
+                    viewModel.showingDiscardConfirmation = true
+                } label: {
+                    Label("Discard & Delete Files", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal)
+                .alert("Discard Session?", isPresented: $viewModel.showingDiscardConfirmation) {
+                    Button("Cancel", role: .cancel) { }
+                    Button("Discard", role: .destructive) {
+                        viewModel.discardSession()
+                    }
+                } message: {
+                    Text("This will permanently delete the exported .FIT and .TCX files and return to setup.")
+                }
+            }
+            .padding(.vertical)
+        }
+        .navigationTitle("Session Summary")
+        .sheet(isPresented: $viewModel.showingComparison) {
+            DualPowerComparisonView(
+                recorderA: viewModel.workoutManager.recorderA,
+                recorderB: viewModel.workoutManager.recorderB
+            )
+        }
     }
     
     private var activeView: some View {
         VStack(spacing: 0) {
+            // Prominent Standby Banner so riders never mistakenly pedal without recording
+            if !viewModel.workoutManager.isRecording {
+                standbyBanner
+            }
+            
             // Status Dashboard (Top)
             if let workout = viewModel.workoutManager.selectedWorkout {
                 WorkoutTargetHeader(workoutManager: viewModel.workoutManager, workout: workout)
@@ -314,6 +381,7 @@ struct WorkoutPlayerContentView: View {
                 recorderB: viewModel.workoutManager.recorderB,
                 trainer: viewModel.workoutManager.trainerController.trainer
             )
+            .padding(.top, 4)
             
             AdaptiveWorkoutDashboard(viewModel: viewModel, settings: viewModel.settings)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -322,7 +390,6 @@ struct WorkoutPlayerContentView: View {
             VStack(spacing: 0) {
                 Divider()
                 
-                // Cockpit Zone (Bottom Interaction) - Now includes integrated Session Controls
                 InteractionCockpit(workoutManager: viewModel.workoutManager) {
                     viewModel.showingStopConfirmation = true
                 }
@@ -343,10 +410,43 @@ struct WorkoutPlayerContentView: View {
         .inlineNavigationBarTitle()
     }
     
+    private var standbyBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "record.circle")
+                .foregroundColor(.orange)
+                .font(.headline)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("STANDBY — NOT RECORDING")
+                    .font(.caption.weight(.black))
+                    .foregroundColor(.orange)
+                Text(viewModel.settings.autoStartOnPedaling ? "Start pedaling or tap Start Recording" : "Tap Start Recording when ready")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Button {
+                viewModel.workoutManager.startRecording()
+                WorkoutFeedback.pauseToggle()
+            } label: {
+                Text("Record")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .accessibilityLabel("Start Recording Now")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.12))
+        .accessibilityIdentifier("standby_banner")
+    }
+    
     private var setupView: some View {
         ScrollView {
             VStack(spacing: 24) {
-                if viewModel.availableHRSensors.isEmpty && viewModel.availablePowerSensors.isEmpty {
+                if viewModel.availableHRSensors.isEmpty && viewModel.availablePowerSensors.isEmpty && viewModel.availableCadenceSensors.isEmpty {
                     emptySensorsView
                 } else {
                     setupContent
@@ -361,14 +461,28 @@ struct WorkoutPlayerContentView: View {
         VStack(spacing: 20) {
             Image(systemName: "sensor.tag.radiowaves.forward")
                 .font(.system(size: 60))
-                .foregroundColor(.gray)
+                .foregroundColor(.secondary)
             Text("No Connected Sensors")
-                .font(.headline)
-            Text("Connect to HR monitors or power sources from the Devices tab.")
+                .font(.title3.weight(.bold))
+            Text("Connect heart rate monitors, power meters, or smart trainers from the Devices tab to start a ride.")
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
-                .padding()
+                .padding(.horizontal)
+            
+            if let onNavigateToDevices {
+                Button {
+                    onNavigateToDevices()
+                } label: {
+                    Label("Go to Devices", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.headline)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("empty_sensors_go_to_devices_button")
+            }
         }
+        .padding(.top, 40)
     }
     
     private var setupContent: some View {
@@ -382,10 +496,6 @@ struct WorkoutPlayerContentView: View {
             
             if let workout = viewModel.workoutManager.selectedWorkout {
                 selectedWorkoutCard(workout: workout)
-            }
-
-            if viewModel.workoutManager.isLoaded && !viewModel.workoutManager.isRecording {
-                liveDataPreview
             }
 
             trainerSelectionCard
@@ -518,60 +628,8 @@ struct WorkoutPlayerContentView: View {
         )
     }
     
-    private var liveDataPreview: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("LIVE DATA PREVIEW")
-                .font(.caption)
-                .fontWeight(.black)
-                .foregroundColor(.orange)
-            
-            HStack(spacing: 20) {
-                VStack(alignment: .leading) {
-                    Text("HEART RATE")
-                        .font(.system(size: 8, weight: .black))
-                        .foregroundColor(.secondary)
-                    HStack(alignment: .lastTextBaseline, spacing: 2) {
-                        Text("\(viewModel.recorderA.hrSource?.heartRate ?? 0)")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                        Text("BPM")
-                            .font(.system(size: 10, weight: .black))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                
-                VStack(alignment: .leading) {
-                    Text("POWER")
-                        .font(.system(size: 8, weight: .black))
-                        .foregroundColor(.secondary)
-                    HStack(alignment: .lastTextBaseline, spacing: 2) {
-                        Text("\(viewModel.recorderA.powerSource?.cyclingPower ?? 0)")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                        Text("W")
-                            .font(.system(size: 10, weight: .black))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                
-                Spacer()
-                
-                if (viewModel.recorderA.powerSource?.cyclingPower ?? 0) > 0 {
-                    Label("Pedaling Detected", systemImage: "bolt.fill")
-                        .font(.caption2)
-                        .foregroundColor(.green)
-                }
-            }
-        }
-        .padding()
-        .background(Color.orange.opacity(0.05))
-        .cornerRadius(16)
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.orange.opacity(0.2), lineWidth: 1)
-        )
-    }
-    
     private var setupControls: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if viewModel.workoutManager.isLoaded {
                 Button(action: {
                     viewModel.loadWorkout()
@@ -594,7 +652,14 @@ struct WorkoutPlayerContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
-                .disabled(viewModel.recorderA.hrSource == nil && viewModel.recorderA.powerSource == nil && viewModel.recorderB.hrSource == nil && viewModel.recorderB.powerSource == nil)
+                .disabled(!viewModel.hasAnyAssignedSensor)
+                
+                if !viewModel.hasAnyAssignedSensor {
+                    Text("Assign at least one sensor to Set A or Set B above to continue.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                }
             }
         }
         .padding(.top)
@@ -653,17 +718,17 @@ struct FreeRideHeader: View {
                     }
                 } else if workoutManager.freeRideControlMode == .power {
                     Text("\(workoutManager.manualTargetPower)")
-                        .font(.system(size: 40, weight: .bold, design: .rounded))
-                        .foregroundColor(.yellow)
+                        .font(.system(size: 36, weight: .bold, design: .rounded))
+                        .foregroundColor(.powerAccent)
                     Text("TARGET W")
-                        .font(.system(size: 10, weight: .black))
+                        .font(.caption2.weight(.black))
                         .foregroundColor(.secondary)
                 } else {
                     Text("\(Int(workoutManager.resistanceLevel))%")
-                        .font(.system(size: 40, weight: .bold, design: .rounded))
+                        .font(.system(size: 36, weight: .bold, design: .rounded))
                         .foregroundColor(.orange)
                     Text("RESISTANCE")
-                        .font(.system(size: 10, weight: .black))
+                        .font(.caption2.weight(.black))
                         .foregroundColor(.secondary)
                 }
             }

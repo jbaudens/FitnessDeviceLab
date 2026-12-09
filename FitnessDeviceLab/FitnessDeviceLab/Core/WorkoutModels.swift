@@ -65,4 +65,20 @@ public enum FreeRideControlMode: String, Codable, CaseIterable, Identifiable {
     case power = "Power (ERG)"
     case heartRate = "Heart Rate (ERG)"
     public var id: String { rawValue }
+    
+    /// Concise label that fits comfortably inside compact segmented pickers on iPhone.
+    public var shortLabel: String {
+        switch self {
+        case .resistance: return "RES"
+        case .power: return "ERG"
+        case .heartRate: return "HR"
+        }
+    }
+}
+
+/// User-preferred measurement unit system for display formatting.
+public enum UnitSystem: String, Codable, CaseIterable, Identifiable, Sendable {
+    case metric = "Metric"
+    case imperial = "Imperial"
+    public var id: String { rawValue }
 }

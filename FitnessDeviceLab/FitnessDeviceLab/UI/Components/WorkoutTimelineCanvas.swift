@@ -11,12 +11,35 @@ struct WorkoutTimelineCanvas: View {
     
     // Drop tracking
     @State private var insertionIndex: Int? = nil
+    @State private var isMultiSelectMode: Bool = false
     
     var body: some View {
         VStack(spacing: 0) {
+            if !steps.isEmpty {
+                HStack {
+                    Text(isMultiSelectMode ? "Tap blocks to select multiple (\(selectedStepIDs.count) selected)" : "\(steps.count) \(steps.count == 1 ? "step" : "steps")")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isMultiSelectMode.toggle()
+                        }
+                    } label: {
+                        Label(isMultiSelectMode ? "Done" : "Select", systemImage: isMultiSelectMode ? "checkmark.circle.fill" : "checklist")
+                            .font(.caption.weight(.bold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("timeline_multiselect_toggle")
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            }
+            
             #if os(macOS)
             NativeHorizontalScrollView(content: timelineContent)
-                .frame(height: 160)
+                .frame(height: 150)
             #else
             ScrollView(.horizontal, showsIndicators: true) {
                 timelineContent
@@ -57,8 +80,17 @@ struct WorkoutTimelineCanvas: View {
                                 }
                             )
                             .onTapGesture {
-                                selectedStepID = step.id
-                                selectedStepIDs = [step.id]
+                                if isMultiSelectMode {
+                                    if selectedStepIDs.contains(step.id) {
+                                        selectedStepIDs.remove(step.id)
+                                    } else {
+                                        selectedStepIDs.insert(step.id)
+                                    }
+                                    selectedStepID = selectedStepIDs.count == 1 ? selectedStepIDs.first : nil
+                                } else {
+                                    selectedStepID = step.id
+                                    selectedStepIDs = [step.id]
+                                }
                             }
                             .draggable(dragValue(for: step))
                         
@@ -90,9 +122,11 @@ struct WorkoutTimelineCanvas: View {
     
     @ViewBuilder
     private func dropGap(at index: Int) -> some View {
+        let isTargeted = insertionIndex == index
+        let gapWidth: CGFloat = isTargeted ? 36 : 8
         ZStack {
             Color.clear
-                .frame(width: 40, height: 120)
+                .frame(width: gapWidth, height: 120)
                 .contentShape(Rectangle())
                 .dropDestination(for: TransferableWorkoutStep.self) { items, _ in
                     handleDrop(items: items, at: index)
@@ -101,15 +135,15 @@ struct WorkoutTimelineCanvas: View {
                     insertionIndex = targeted ? index : nil
                 }
             
-            if insertionIndex == index {
+            if isTargeted {
                 Rectangle()
                     .fill(Color.blue)
-                    .frame(width: 2, height: 100)
+                    .frame(width: 3, height: 100)
                     .shadow(color: .blue.opacity(0.5), radius: 4)
             }
         }
-        .frame(width: 40, height: 120)
-        .animation(.spring(), value: insertionIndex)
+        .frame(width: gapWidth, height: 120)
+        .animation(.spring(response: 0.25), value: insertionIndex)
     }
     
     // MARK: - Logic
@@ -241,22 +275,26 @@ struct WorkoutStepBlock: View {
                 VStack(spacing: 2) {
                     if isHR {
                         Image(systemName: "heart.fill")
-                            .font(.system(size: 8))
+                            .font(.caption2)
                             .foregroundColor(step.currentZone.color)
                     }
                     Text(formatDuration(step.duration))
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundColor(.secondary)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(.primary.opacity(0.8))
                 }
                 .padding(.bottom, 4)
             }
-            .frame(width: width, height: 100)
+            .frame(width: width, height: 96)
             
             let avgPercent = ((step.targetPowerPercent ?? step.targetHeartRatePercent ?? 0.0) + (step.endTargetPowerPercent ?? step.targetHeartRatePercent ?? 0.0)) / 2.0
             Text("\(Int(round(avgPercent * 100)))\(isHR ? "% LTHR" : "% FTP")")
-                .font(.system(size: 8, weight: .black, design: .monospaced))
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundColor(step.currentZone.color)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(step.type.rawValue) step, \(formatDuration(step.duration))")
+        .accessibilityValue("\(Int(round(((step.targetPowerPercent ?? step.targetHeartRatePercent ?? 0.0) + (step.endTargetPowerPercent ?? step.targetHeartRatePercent ?? 0.0)) * 50)))\(isHR ? "% LTHR" : "% FTP")")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
     
     private func formatDuration(_ duration: TimeInterval) -> String {

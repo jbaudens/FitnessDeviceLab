@@ -7,32 +7,38 @@ struct WorkoutEditorView: View {
     let settings: SettingsProvider
     var onSaved: ((StructuredWorkout) -> Void)? = nil
     var onDeleted: ((UUID) -> Void)? = nil
+    var onOpenSettings: (() -> Void)? = nil
     
     @State private var showingAssistant = false
+    @State private var showingDiscardChangesConfirmation = false
     
     init(
         workout: StructuredWorkout?,
         repository: WorkoutRepository = .shared,
         settings: SettingsProvider,
         onSaved: ((StructuredWorkout) -> Void)? = nil,
-        onDeleted: ((UUID) -> Void)? = nil
+        onDeleted: ((UUID) -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil
     ) {
         self._viewModel = State(initialValue: WorkoutEditorViewModel(workout: workout, repository: repository))
         self.settings = settings
         self.onSaved = onSaved
         self.onDeleted = onDeleted
+        self.onOpenSettings = onOpenSettings
     }
     
     init(
         viewModel: WorkoutEditorViewModel,
         settings: SettingsProvider,
         onSaved: ((StructuredWorkout) -> Void)? = nil,
-        onDeleted: ((UUID) -> Void)? = nil
+        onDeleted: ((UUID) -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil
     ) {
         self._viewModel = State(initialValue: viewModel)
         self.settings = settings
         self.onSaved = onSaved
         self.onDeleted = onDeleted
+        self.onOpenSettings = onOpenSettings
     }
     
     var body: some View {
@@ -75,7 +81,7 @@ struct WorkoutEditorView: View {
                             selectedStepID: $vm.selectedStepID,
                             selectedStepIDs: $vm.selectedStepIDs
                         )
-                        .frame(height: 180)
+                        .frame(minHeight: 190)
                         .background(Color.black.opacity(0.05))
                         .cornerRadius(12)
                         .padding(.horizontal)
@@ -114,18 +120,36 @@ struct WorkoutEditorView: View {
         }
         .navigationTitle(vm.isNewWorkout ? "New Workout" : "Edit Workout")
         .inlineNavigationBarTitle()
+        .navigationBarBackButtonHidden(vm.hasUnsavedChanges)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("SAVE") {
-                    vm.save()
-                    onSaved?(vm.draftWorkout)
-                    dismiss()
+            if vm.hasUnsavedChanges {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back") {
+                        showingDiscardChangesConfirmation = true
+                    }
+                    .accessibilityLabel("Discard changes and go back")
                 }
-                .fontWeight(.bold)
-                .disabled(!vm.canSave)
             }
             
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    vm.undo()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .disabled(!vm.canUndo)
+                .help("Undo")
+                .accessibilityLabel("Undo")
+                
+                Button {
+                    vm.redo()
+                } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                }
+                .disabled(!vm.canRedo)
+                .help("Redo")
+                .accessibilityLabel("Redo")
+                
                 Button {
                     withAnimation {
                         showingAssistant.toggle()
@@ -140,7 +164,30 @@ struct WorkoutEditorView: View {
                         .symbolEffect(.bounce, value: showingAssistant)
                         .foregroundColor(settings.geminiApiKey == nil ? .secondary : .blue)
                 }
+                .accessibilityLabel("AI Workout Coach")
             }
+            
+            ToolbarItem(placement: .confirmationAction) {
+                Button("SAVE") {
+                    vm.save()
+                    onSaved?(vm.draftWorkout)
+                    dismiss()
+                }
+                .fontWeight(.bold)
+                .disabled(!vm.canSave)
+            }
+        }
+        .confirmationDialog(
+            "Discard Unsaved Changes?",
+            isPresented: $showingDiscardChangesConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Discard Changes", role: .destructive) {
+                dismiss()
+            }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("You have unsaved changes to this workout. Leaving now will discard them.")
         }
         #if !os(macOS)
         .sheet(isPresented: .init(get: { showingAssistant && horizontalSizeClass == .compact }, set: { showingAssistant = $0 })) {
@@ -232,6 +279,19 @@ struct WorkoutEditorView: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
+            
+            if let onOpenSettings {
+                Button {
+                    showingAssistant = false
+                    onOpenSettings()
+                } label: {
+                    Label("Open Settings", systemImage: "gear")
+                        .font(.headline)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+            }
         }
         .padding()
     }
