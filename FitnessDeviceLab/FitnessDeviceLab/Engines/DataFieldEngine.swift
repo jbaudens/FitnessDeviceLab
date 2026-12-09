@@ -175,11 +175,18 @@ public class DataFieldEngine {
     private let complexMetricsThrottle: TimeInterval = 2.0
     
     private let settings: SettingsProvider
+    private let now: () -> Date
     private var calculationTask: Task<Void, Never>?
     private let computationActor = ComputationActor()
     
-    public init(settings: SettingsProvider) {
+    public init(settings: SettingsProvider, now: @escaping () -> Date = Date.init) {
         self.settings = settings
+        self.now = now
+    }
+    
+    /// Awaits any in-flight background complex-metrics computation (primarily for deterministic testing).
+    internal func waitForComplexMetrics() async {
+        await calculationTask?.value
     }
     
     /// Main entry point called every second.
@@ -197,8 +204,9 @@ public class DataFieldEngine {
         }
         
         // Complex metrics still need the full array but are throttled and backgrounded
-        if isRecording && Date().timeIntervalSince(complexMetricsLastUpdate) >= complexMetricsThrottle {
-            complexMetricsLastUpdate = Date()
+        let currentTime = now()
+        if isRecording && currentTime.timeIntervalSince(complexMetricsLastUpdate) >= complexMetricsThrottle {
+            complexMetricsLastUpdate = currentTime
             launchComplexMetricsTask(trackpoints: trackpoints, lapStartTime: lapStartTime)
         }
     }

@@ -87,11 +87,10 @@ struct SafetyAndCrashTests {
     // MARK: - LibraryViewModel Sorting & Duplication
     
     @Test func testLibraryDescendingSortWithEqualKeysDoesNotCrash() {
-        let storageKey = "com.fitnessdevicelab.tests.sort.\(UUID().uuidString)"
-        let defaults = UserDefaults.standard
-        defer { defaults.removeObject(forKey: storageKey) }
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         
-        let repo = WorkoutRepository.createForTesting(storageKey: storageKey, userDefaults: defaults)
+        let repo = WorkoutRepository.createForTesting(storageKey: "workouts", userDefaults: defaults)
         // Add many workouts with identical durations and intensities to stress strict weak ordering
         for i in 0..<30 {
             repo.add(StructuredWorkout(
@@ -101,8 +100,8 @@ struct SafetyAndCrashTests {
             ))
         }
         
-        let settings = SettingsManager()
-        let timer = SessionTimer()
+        let settings = MockSettingsProvider()
+        let timer = SessionTimer(autoStartSystemTimer: false)
         let errorManager = ErrorManager()
         let sessionManager = WorkoutSessionManager(
             settings: settings,
@@ -124,11 +123,10 @@ struct SafetyAndCrashTests {
     }
     
     @Test func testDuplicateWorkoutRegeneratesStepIDs() {
-        let storageKey = "com.fitnessdevicelab.tests.dup.\(UUID().uuidString)"
-        let defaults = UserDefaults.standard
-        defer { defaults.removeObject(forKey: storageKey) }
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         
-        let repo = WorkoutRepository.createForTesting(storageKey: storageKey, userDefaults: defaults)
+        let repo = WorkoutRepository.createForTesting(storageKey: "workouts", userDefaults: defaults)
         let original = StructuredWorkout(
             name: "Original",
             description: "Desc",
@@ -139,8 +137,8 @@ struct SafetyAndCrashTests {
         )
         repo.add(original)
         
-        let settings = SettingsManager()
-        let timer = SessionTimer()
+        let settings = MockSettingsProvider()
+        let timer = SessionTimer(autoStartSystemTimer: false)
         let errorManager = ErrorManager()
         let sessionManager = WorkoutSessionManager(
             settings: settings,
@@ -199,19 +197,10 @@ struct SafetyAndCrashTests {
     // MARK: - SettingsManager Positive Bounds
     
     @Test func testSettingsManagerClampsNonPositiveValues() {
-        let settings = SettingsManager()
-        let savedFTP = settings.userFTP
-        let savedWeight = settings.userWeight
-        let savedLTHR = settings.userLTHR
-        let savedMaxHR = settings.maxHR
-        let savedFTPAlt = settings.ftpAltitude
-        defer {
-            settings.setUserFTP(savedFTP)
-            settings.setUserWeight(savedWeight)
-            settings.setUserLTHR(savedLTHR)
-            settings.setMaxHR(savedMaxHR)
-            settings.setFTPAltitude(savedFTPAlt)
-        }
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let secretStore = InMemorySecretStore()
+        let settings = SettingsManager(defaults: defaults, secretStore: secretStore)
         
         settings.setUserFTP(0)
         settings.setUserWeight(-10)

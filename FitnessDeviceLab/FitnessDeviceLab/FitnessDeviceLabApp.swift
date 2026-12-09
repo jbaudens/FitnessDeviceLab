@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreBluetooth
 
 @main
 struct FitnessDeviceLabApp: App {
@@ -7,32 +8,88 @@ struct FitnessDeviceLabApp: App {
     @State private var bluetoothManager: BluetoothManager
     @State private var errorManager: ErrorManager
     @State private var navigationManager = NavigationManager()
+    @State private var workoutRepository: WorkoutRepository
     
     @State private var devicesViewModel: DevicesViewModel
     @State private var workoutPlayerViewModel: WorkoutPlayerViewModel
     
-    private let locationManager = LocationManager()
-    private let sessionTimer = SessionTimer()
+    private let locationProvider: any LocationProvider
+    private let sessionTimer: SessionTimer
 
     init() {
+        let args = ProcessInfo.processInfo.arguments
+        let isUITesting = args.contains("-UITesting")
+        let isUnitTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil && !isUITesting
+        let shouldIsolate = isUITesting || isUnitTestHost
+        
         let error = ErrorManager()
-        let settings = SettingsManager()
-        let recorderA = SessionRecorder(settings: settings)
-        let recorderB = SessionRecorder(settings: settings)
+        let settings: SettingsManager
+        let repository: WorkoutRepository
+        let location: any LocationProvider
+        let timer: SessionTimer
+        let bluetooth: BluetoothManager
+        let exportDir: URL?
+        
+        if shouldIsolate {
+            let suiteName = isUITesting ? "com.fitnessdevicelab.uitests" : "com.fitnessdevicelab.unittesthost"
+            let isolatedDefaults = UserDefaults(suiteName: suiteName) ?? .standard
+            if isUnitTestHost || args.contains("-ResetState") {
+                isolatedDefaults.removePersistentDomain(forName: suiteName)
+            }
+            
+            settings = SettingsManager(defaults: isolatedDefaults, secretStore: InMemorySecretStore())
+            repository = WorkoutRepository.createForTesting(
+                storageKey: "com.fitnessdevicelab.workouts.\(suiteName)",
+                userDefaults: isolatedDefaults
+            )
+            location = NoOpLocationProvider()
+            timer = SessionTimer(autoStartSystemTimer: isUITesting)
+            bluetooth = BluetoothManager(
+                settings: settings,
+                errorManager: error,
+                driver: NoOpBluetoothDriver(state: .poweredOn)
+            )
+            bluetooth.deterministicSimulation = true
+            exportDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FitnessDeviceLabExports-\(suiteName)", isDirectory: true)
+            if let exportDir {
+                try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            }
+            
+            if isUITesting && args.contains("-SeedVirtualDevices") {
+                bluetooth.addSimulatedDevice(name: "Virtual Trainer 1")
+                bluetooth.addSimulatedDevice(name: "Virtual Trainer 2")
+                for peripheral in bluetooth.peripherals {
+                    bluetooth.connect(peripheral: peripheral)
+                }
+            }
+        } else {
+            settings = SettingsManager()
+            repository = .shared
+            location = LocationManager()
+            timer = SessionTimer()
+            bluetooth = BluetoothManager(settings: settings, errorManager: error)
+            exportDir = nil
+        }
+        
+        let recorderA = SessionRecorder(settings: settings, exportDirectory: exportDir)
+        let recorderB = SessionRecorder(settings: settings, exportDirectory: exportDir)
         let workout = WorkoutSessionManager(
-            settings: settings, 
-            locationProvider: locationManager, 
-            sessionTimer: sessionTimer,
+            settings: settings,
+            locationProvider: location,
+            sessionTimer: timer,
             recorderA: recorderA,
             recorderB: recorderB,
             errorManager: error
         )
-        let bluetooth = BluetoothManager(settings: settings, errorManager: error)
         
+        self.locationProvider = location
+        self.sessionTimer = timer
         self._errorManager = State(initialValue: error)
         self._settingsManager = State(initialValue: settings)
         self._workoutManager = State(initialValue: workout)
         self._bluetoothManager = State(initialValue: bluetooth)
+        self._workoutRepository = State(initialValue: repository)
         
         self._devicesViewModel = State(initialValue: DevicesViewModel(bluetoothManager: bluetooth))
         self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(workoutManager: workout, bluetoothManager: bluetooth, settings: settings))
@@ -45,9 +102,41 @@ struct FitnessDeviceLabApp: App {
                 devicesViewModel: devicesViewModel,
                 workoutPlayerViewModel: workoutPlayerViewModel,
                 workoutManager: workoutManager,
-                settingsManager: settingsManager
+                settingsManager: settingsManager,
+                workoutRepository: workoutRepository
             )
             .environment(errorManager)
         }
     }
+}
+
+/// Hardware-free `BluetoothDriver` used during unit-test host startup and UI test runs.
+internal final class NoOpBluetoothDriver: BluetoothDriver {
+    var state: CBManagerState
+    var isScanning: Bool = false
+    var peripherals: [any SensorPeripheral] = []
+    var onUpdate: (() -> Void)?
+    var onError: ((AppError.BluetoothError) -> Void)?
+    
+    init(state: CBManagerState = .poweredOn) {
+        self.state = state
+    }
+    
+    func startScanning() {
+        isScanning = true
+        onUpdate?()
+    }
+    
+    func stopScanning() {
+        isScanning = false
+        onUpdate?()
+    }
+    
+    func connect(peripheral: any SensorPeripheral) {}
+    func disconnect(peripheral: any SensorPeripheral) {}
+}
+
+/// Hardware-free `LocationProvider` used during unit-test host startup and UI test runs.
+internal final class NoOpLocationProvider: LocationProvider {
+    var currentAltitude: Double? = nil
 }

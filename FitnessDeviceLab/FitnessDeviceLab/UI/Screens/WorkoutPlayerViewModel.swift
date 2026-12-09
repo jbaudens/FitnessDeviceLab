@@ -23,11 +23,13 @@ public class WorkoutPlayerViewModel {
     private var lastDownsampleTime: Date = .distantPast
     private let downsampleThreshold: TimeInterval = 1.0
     private let targetPointCount = 500
+    private let now: () -> Date
 
-    public init(workoutManager: WorkoutSessionManager, bluetoothManager: BluetoothManager, settings: SettingsProvider) {
+    public init(workoutManager: WorkoutSessionManager, bluetoothManager: BluetoothManager, settings: SettingsProvider, now: @escaping () -> Date = Date.init) {
         self.workoutManager = workoutManager
         self.bluetoothManager = bluetoothManager
         self.settings = settings
+        self.now = now
         self.recorderA = workoutManager.recorderA
         self.recorderB = workoutManager.recorderB
         
@@ -49,7 +51,7 @@ public class WorkoutPlayerViewModel {
         }
     }
     
-    private func throttledDownsample() {
+    internal func throttledDownsample() {
         // Immediately clear cached chart points when recorders are reset/emptied
         if recorderA.trackpoints.isEmpty && recorderB.trackpoints.isEmpty {
             chartPointsA = []
@@ -58,8 +60,8 @@ public class WorkoutPlayerViewModel {
             return
         }
         
-        let now = Date()
-        guard now.timeIntervalSince(lastDownsampleTime) >= downsampleThreshold else { return }
+        let currentTime = now()
+        guard currentTime.timeIntervalSince(lastDownsampleTime) >= downsampleThreshold else { return }
         
         // We use a fixed time-based bucket approach for absolute stability.
         // As the workout grows, we increase the bucket duration (2s, 5s, 10s...)
@@ -68,10 +70,10 @@ public class WorkoutPlayerViewModel {
         chartPointsA = downsample(recorderA.trackpoints, targetCount: targetPointCount)
         chartPointsB = downsample(recorderB.trackpoints, targetCount: targetPointCount)
         
-        lastDownsampleTime = now
+        lastDownsampleTime = currentTime
     }
     
-    private func downsample(_ points: [Trackpoint], targetCount: Int) -> [Trackpoint] {
+    internal func downsample(_ points: [Trackpoint], targetCount: Int) -> [Trackpoint] {
         guard points.count > targetCount, let firstTime = points.first?.time, let lastTime = points.last?.time else { return points }
         
         let totalDuration = lastTime.timeIntervalSince(firstTime)

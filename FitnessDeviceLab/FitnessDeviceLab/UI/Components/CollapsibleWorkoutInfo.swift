@@ -14,6 +14,7 @@ struct CollapsibleWorkoutInfo: View {
                     TextField("Workout Name", text: $name)
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .submitLabel(.done)
+                        .accessibilityIdentifier("editor_workout_name_field")
                     
                     if !isExpanded && !description.isEmpty {
                         Text(description)

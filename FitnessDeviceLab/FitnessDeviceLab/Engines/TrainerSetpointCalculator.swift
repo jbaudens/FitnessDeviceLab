@@ -47,8 +47,11 @@ public class TrainerSetpointCalculator {
     private let Kp = 0.15  // Proportional: Reacts to change in error
     private let Ki = 0.01  // Integral: Handles the slow "crawl" to match HR
     private let hrEmaAlpha = 0.2
+    private let now: () -> Date
     
-    public init() {}
+    public init(now: @escaping () -> Date = Date.init) {
+        self.now = now
+    }
     
     public func reset() {
         currentControlWatts = nil
@@ -86,10 +89,10 @@ public class TrainerSetpointCalculator {
             return nil
         }
         
-        let now = Date()
-        let rawDt = lastUpdate.map { now.timeIntervalSince($0) } ?? 1.0
+        let currentTime = now()
+        let rawDt = lastUpdate.map { currentTime.timeIntervalSince($0) } ?? 1.0
         let dt = min(max(rawDt, 0.1), 5.0)
-        lastUpdate = now
+        lastUpdate = currentTime
         
         // 1. Determine the "Goal" Strategy
         let strategyWatts: Double

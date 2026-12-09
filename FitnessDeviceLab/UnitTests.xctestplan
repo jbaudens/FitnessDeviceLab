@@ -1,0 +1,34 @@
+{
+  "configurations" : [
+    {
+      "id" : "A1B2C3D4-1111-4444-8888-000000000001",
+      "name" : "Default",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : {
+      "targets" : [
+        {
+          "containerPath" : "container:FitnessDeviceLab.xcodeproj",
+          "identifier" : "C83F0D7C2F523CEB00D8104E",
+          "name" : "FitnessDeviceLab"
+        }
+      ]
+    },
+    "testExecutionOrdering" : "random"
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : true,
+      "target" : {
+        "containerPath" : "container:FitnessDeviceLab.xcodeproj",
+        "identifier" : "C83F0D8B2F523CEC00D8104E",
+        "name" : "FitnessDeviceLabTests"
+      }
+    }
+  ],
+  "version" : 1
+}

@@ -123,6 +123,7 @@ struct WorkoutEditorView: View {
                 }
                 .fontWeight(.bold)
                 .disabled(!vm.canSave)
+                .accessibilityIdentifier("editor_save_button")
             }
             
             ToolbarItem(placement: .primaryAction) {
@@ -140,6 +141,7 @@ struct WorkoutEditorView: View {
                         .symbolEffect(.bounce, value: showingAssistant)
                         .foregroundColor(settings.geminiApiKey == nil ? .secondary : .blue)
                 }
+                .accessibilityIdentifier("editor_assistant_button")
             }
         }
         #if !os(macOS)

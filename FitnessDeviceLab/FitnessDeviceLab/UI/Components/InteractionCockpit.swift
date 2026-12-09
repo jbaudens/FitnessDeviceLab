@@ -140,6 +140,7 @@ struct InteractionCockpit: View {
                     circularControl(icon: "xmark", color: .gray)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cockpit_cancel_button")
                 
                 // Start
                 Button(action: {
@@ -156,6 +157,7 @@ struct InteractionCockpit: View {
                     .cornerRadius(20)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cockpit_start_recording_button")
             } else {
                 // Lap
                 Button(action: { workoutManager.manualLap() }) {
@@ -163,6 +165,7 @@ struct InteractionCockpit: View {
                 }
                 .disabled(workoutManager.isPaused)
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cockpit_lap_button")
                 
                 // Pause/Resume
                 Button(action: {
@@ -179,12 +182,14 @@ struct InteractionCockpit: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cockpit_pause_resume_button")
                 
                 // Stop
                 Button(action: { onStop?() }) {
                     circularControl(icon: "stop.fill", color: .red)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cockpit_stop_button")
             }
         }
     }

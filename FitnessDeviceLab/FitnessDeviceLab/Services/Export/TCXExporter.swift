@@ -6,14 +6,8 @@ public class TCXExporter {
     
     public init() {}
     
-    /// Encodes activity data to a TCX file and returns the URL to the temporary file.
-    /// - Parameters:
-    ///   - metadata: Metadata for naming and identification.
-    ///   - trackpoints: The recorded trackpoints.
-    ///   - userWeight: User weight for speed estimation.
-    /// - Returns: URL of the generated TCX file.
-    public func encode(metadata: ExportMetadata, trackpoints: [Trackpoint], userWeight: Double, laps: [Lap] = []) throws -> URL {
-        print("TCXExporter: Encoding \(trackpoints.count) points for \(metadata.workoutName)")
+    /// Encodes activity data to a TCX XML string without performing file I/O.
+    public func encodeXML(metadata: ExportMetadata, trackpoints: [Trackpoint], userWeight: Double, laps: [Lap] = []) throws -> String {
         guard let firstPoint = trackpoints.first, let lastPoint = trackpoints.last else {
             throw AppError.export(.noDataToExport)
         }
@@ -120,11 +114,30 @@ public class TCXExporter {
         xml += "  </Activities>\n"
         xml += "</TrainingCenterDatabase>"
         
+        return xml
+    }
+    
+    /// Encodes activity data to a TCX file and returns the URL to the generated file.
+    /// - Parameters:
+    ///   - metadata: Metadata for naming and identification.
+    ///   - trackpoints: The recorded trackpoints.
+    ///   - userWeight: User weight for speed estimation.
+    ///   - laps: Recorded laps to partition the track.
+    ///   - outputDirectory: Optional target directory (defaults to the user's Documents directory).
+    /// - Returns: URL of the generated TCX file.
+    public func encode(metadata: ExportMetadata, trackpoints: [Trackpoint], userWeight: Double, laps: [Lap] = [], outputDirectory: URL? = nil) throws -> URL {
+        print("TCXExporter: Encoding \(trackpoints.count) points for \(metadata.workoutName)")
+        guard let firstPoint = trackpoints.first else {
+            throw AppError.export(.noDataToExport)
+        }
+        
+        let xml = try encodeXML(metadata: metadata, trackpoints: trackpoints, userWeight: userWeight, laps: laps)
+        
         let filename = FileNameGenerator.generate(metadata: metadata, startTime: firstPoint.time, extension: "tcx")
-        guard let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+        guard let targetDirectory = outputDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             throw AppError.export(.failedToGenerate("Unable to locate documents directory."))
         }
-        let fileURL = documentsURL.appendingPathComponent(filename)
+        let fileURL = targetDirectory.appendingPathComponent(filename)
         
         do {
             try xml.write(to: fileURL, atomically: true, encoding: .utf8)

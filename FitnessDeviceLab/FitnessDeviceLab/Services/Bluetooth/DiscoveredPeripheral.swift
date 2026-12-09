@@ -221,3 +221,14 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
         ftmsHandler.setResistanceLevel(level, peripheral: self)
     }
 }
+
+extension DiscoveredPeripheral: FTMSControlPointTransport {
+    public var hasControlPoint: Bool {
+        controlPointCharacteristic != nil
+    }
+    
+    public func writeControlPoint(_ data: Data) {
+        guard let cp = controlPointCharacteristic else { return }
+        peripheral.writeValue(data, for: cp, type: .withResponse)
+    }
+}
