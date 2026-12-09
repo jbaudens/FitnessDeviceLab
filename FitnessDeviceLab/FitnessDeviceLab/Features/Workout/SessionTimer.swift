@@ -16,8 +16,17 @@ public class SessionTimer {
     
     private var timerCancellable: AnyCancellable?
     private var lastTickDate: Date?
+    private let autoStartSystemTimer: Bool
+    private let now: () -> Date
     
-    public init() {}
+    /// Creates a session timer.
+    /// - Parameters:
+    ///   - autoStartSystemTimer: When `false`, disables the 1Hz RunLoop `Timer` so unit tests can drive ticks deterministically via `advanceOneSecond()` or `advance(by:)`.
+    ///   - now: Injectable clock source for deterministic elapsed-time calculation.
+    public init(autoStartSystemTimer: Bool = true, now: @escaping () -> Date = Date.init) {
+        self.autoStartSystemTimer = autoStartSystemTimer
+        self.now = now
+    }
     
     public func start() {
         guard !isActive else { return }
@@ -25,7 +34,9 @@ public class SessionTimer {
         isPaused = true // Start in paused state (pulse only, no counting)
         elapsedTime = 0
         lastTickDate = nil
-        setupTimer()
+        if autoStartSystemTimer {
+            setupTimer()
+        }
     }
     
     public func pause() {
@@ -37,7 +48,7 @@ public class SessionTimer {
     public func resume() {
         guard isActive, isPaused else { return }
         isPaused = false
-        lastTickDate = Date()
+        lastTickDate = now()
     }
     
     public func stop() {
@@ -55,11 +66,16 @@ public class SessionTimer {
         stopTimer()
     }
     
-    /// For testing purposes: manually triggers a tick
+    /// For testing purposes: manually triggers a 1-second tick.
     public func advanceOneSecond() {
+        advance(by: 1.0)
+    }
+    
+    /// For testing purposes: manually advances elapsed time (when unpaused) and invokes `onTick`.
+    public func advance(by seconds: TimeInterval) {
         guard isActive else { return }
-        if !isPaused {
-            elapsedTime += 1.0
+        if !isPaused, seconds > 0 {
+            elapsedTime += seconds
         }
         onTick?()
     }
@@ -75,11 +91,11 @@ public class SessionTimer {
     
     private func tick() {
         if !isPaused {
-            let now = Date()
+            let current = now()
             if let last = lastTickDate {
-                elapsedTime += now.timeIntervalSince(last)
+                elapsedTime += current.timeIntervalSince(last)
             }
-            lastTickDate = now
+            lastTickDate = current
         }
         onTick?()
     }

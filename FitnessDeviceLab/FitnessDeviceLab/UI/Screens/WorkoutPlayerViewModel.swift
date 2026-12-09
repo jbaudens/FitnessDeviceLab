@@ -25,6 +25,7 @@ public class WorkoutPlayerViewModel {
     private let targetPointCount = 500
     private let defaults: UserDefaults
     private var suppressAutoAssign = false
+    private let now: () -> Date
     
     private enum SensorStorageKey {
         static let hrA = "com.fitnessdevicelab.sensor.hrA"
@@ -36,11 +37,18 @@ public class WorkoutPlayerViewModel {
         static let control = "com.fitnessdevicelab.sensor.control"
     }
 
-    public init(workoutManager: WorkoutSessionManager, bluetoothManager: BluetoothManager, settings: SettingsProvider, defaults: UserDefaults = .standard) {
+    public init(
+        workoutManager: WorkoutSessionManager,
+        bluetoothManager: BluetoothManager,
+        settings: SettingsProvider,
+        defaults: UserDefaults = .standard,
+        now: @escaping () -> Date = Date.init
+    ) {
         self.workoutManager = workoutManager
         self.bluetoothManager = bluetoothManager
         self.settings = settings
         self.defaults = defaults
+        self.now = now
         self.recorderA = workoutManager.recorderA
         self.recorderB = workoutManager.recorderB
         
@@ -62,7 +70,7 @@ public class WorkoutPlayerViewModel {
         }
     }
     
-    private func throttledDownsample() {
+    internal func throttledDownsample() {
         // Immediately clear cached chart points when recorders are reset/emptied
         if recorderA.trackpoints.isEmpty && recorderB.trackpoints.isEmpty {
             chartPointsA = []
@@ -71,8 +79,8 @@ public class WorkoutPlayerViewModel {
             return
         }
         
-        let now = Date()
-        guard now.timeIntervalSince(lastDownsampleTime) >= downsampleThreshold else { return }
+        let currentTime = now()
+        guard currentTime.timeIntervalSince(lastDownsampleTime) >= downsampleThreshold else { return }
         
         // We use a fixed time-based bucket approach for absolute stability.
         // As the workout grows, we increase the bucket duration (2s, 5s, 10s...)
@@ -81,10 +89,10 @@ public class WorkoutPlayerViewModel {
         chartPointsA = downsample(recorderA.trackpoints, targetCount: targetPointCount)
         chartPointsB = downsample(recorderB.trackpoints, targetCount: targetPointCount)
         
-        lastDownsampleTime = now
+        lastDownsampleTime = currentTime
     }
     
-    private func downsample(_ points: [Trackpoint], targetCount: Int) -> [Trackpoint] {
+    internal func downsample(_ points: [Trackpoint], targetCount: Int) -> [Trackpoint] {
         guard points.count > targetCount, let firstTime = points.first?.time, let lastTime = points.last?.time else { return points }
         
         let totalDuration = lastTime.timeIntervalSince(firstTime)

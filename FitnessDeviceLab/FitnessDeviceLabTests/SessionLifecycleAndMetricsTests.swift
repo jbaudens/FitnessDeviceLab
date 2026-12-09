@@ -5,31 +5,37 @@ import Foundation
 @MainActor
 struct SessionLifecycleAndMetricsTests {
     
-    private func makeSUT() -> (WorkoutSessionManager, SessionTimer, MockSettingsProvider, ErrorManager) {
+    private func makeSUT() -> (WorkoutSessionManager, SessionTimer, MockSettingsProvider, ErrorManager, URL) {
+        let clock = TestClock()
         let settings = MockSettingsProvider()
         settings.userFTP = 250
         settings.userWeight = 75
         settings.userLTHR = 170
         let location = MockLocationProvider()
-        let timer = SessionTimer()
+        let timer = SessionTimer(autoStartSystemTimer: false, now: clock.now)
         let error = ErrorManager()
-        let recorderA = SessionRecorder(settings: settings)
-        let recorderB = SessionRecorder(settings: settings)
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SessionLifecycleTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let recorderA = SessionRecorder(settings: settings, exportDirectory: exportDir, now: clock.now)
+        let recorderB = SessionRecorder(settings: settings, exportDirectory: exportDir, now: clock.now)
         let manager = WorkoutSessionManager(
             settings: settings,
             locationProvider: location,
             sessionTimer: timer,
             recorderA: recorderA,
             recorderB: recorderB,
-            errorManager: error
+            errorManager: error,
+            now: clock.now
         )
-        return (manager, timer, settings, error)
+        return (manager, timer, settings, error, exportDir)
     }
     
     // MARK: - Pre-Recording & Pause Aggregate Isolation
     
     @Test func testPreRecordingAndPausedTicksDoNotCorruptAggregates() {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         let trainer = MockTrainer()
         trainer.capabilities = [.cyclingPower, .heartRate, .fitnessMachine]
         trainer.cyclingPower = 400
@@ -77,7 +83,8 @@ struct SessionLifecycleAndMetricsTests {
     // MARK: - Lap Alignment Across Pauses
     
     @Test func testLapTimestampsRemainAlignedWithNominalTimeAfterPause() {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         let trainer = MockTrainer()
         trainer.cyclingPower = 220
         sut.recorderA.powerSource = PowerSensor(peripheral: trainer)
@@ -110,7 +117,8 @@ struct SessionLifecycleAndMetricsTests {
     // MARK: - Cancel Session & Consecutive Workout Reset
     
     @Test func testCancelSessionStopsTimer() {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         sut.startWorkout(recA: sut.recorderA, recB: sut.recorderB, control: nil)
         #expect(timer.isActive == true)
         #expect(sut.isLoaded == true)
@@ -122,7 +130,8 @@ struct SessionLifecycleAndMetricsTests {
     }
     
     @Test func testStartWorkoutResetsStaleStateFromPreviousSession() {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         sut.selectedWorkout = StructuredWorkout(name: "W1", description: "", steps: [
             WorkoutStep(duration: 60, targetPowerPercent: 0.8)
         ])
@@ -145,7 +154,8 @@ struct SessionLifecycleAndMetricsTests {
     // MARK: - Pause Stops HR-ERG Windup & Lookahead Clamping
     
     @Test func testHRControlDoesNotWindUpWhilePaused() {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         let trainer = MockTrainer()
         trainer.capabilities = [.heartRate, .cyclingPower, .fitnessMachine]
         trainer.heartRate = 135
@@ -193,7 +203,8 @@ struct SessionLifecycleAndMetricsTests {
     // MARK: - Dual HRM RR Intervals
     
     @Test func testDualHRMSensorsDrainIndependentlyWithoutCrossContamination() {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         let hrmA = MockTrainer()
         hrmA.capabilities = [.heartRate]
         hrmA.heartRate = 140
@@ -320,14 +331,17 @@ struct SessionLifecycleAndMetricsTests {
         lap2.endTime = start.addingTimeInterval(20)
         lap2.activeDuration = 10
         
+        let tempDir = try makeTempExportDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        
         let exporter = TCXExporter()
         let url = try exporter.encode(
             metadata: ExportMetadata(workoutName: "Schema: Test"),
             trackpoints: trackpoints,
             userWeight: 75,
-            laps: [lap1, lap2]
+            laps: [lap1, lap2],
+            outputDirectory: tempDir
         )
-        defer { try? FileManager.default.removeItem(at: url) }
         
         let xml = try String(contentsOf: url, encoding: .utf8)
         #expect(!xml.contains("<ns3:Value>"))
@@ -339,7 +353,8 @@ struct SessionLifecycleAndMetricsTests {
     }
     
     @Test func testDualRecorderStopExportsRecorderBEvenWhenRecorderAFails() async throws {
-        let (sut, timer, _, _) = makeSUT()
+        let (sut, timer, _, _, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
         
         // Recorder A has a sensor assigned but produces NO data (nil HR/power/cadence)
         let brokenSensor = MockTrainer()
@@ -358,22 +373,16 @@ struct SessionLifecycleAndMetricsTests {
         for _ in 0..<5 { timer.advanceOneSecond() }
         
         sut.stopWorkout()
-        // Allow async @MainActor save task to complete
-        try await Task.sleep(for: .milliseconds(100))
-        
-        defer {
-            for url in sut.exportedFiles {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
+        await sut.waitForPendingSave()
         
         #expect(!sut.exportedFiles.isEmpty)
         #expect(sut.exportedFiles.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
     
     @Test func testDiscardSessionDeletesFilesAndClearsChartPoints() throws {
-        let (sut, _, settings, errorManager) = makeSUT()
-        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager)
+        let (sut, _, settings, errorManager, exportDir) = makeSUT()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager, driver: MockBluetoothDriver())
         let vm = WorkoutPlayerViewModel(workoutManager: sut, bluetoothManager: bluetooth, settings: settings)
         
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("discard_test_\(UUID().uuidString).tcx")

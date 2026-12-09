@@ -72,6 +72,7 @@ public protocol BluetoothDriver: AnyObject {
     var state: CBManagerState { get }
     var isScanning: Bool { get }
     var peripherals: [any SensorPeripheral] { get }
+    var pendingConnectionIDs: Set<UUID> { get }
     
     func startScanning()
     func stopScanning()
@@ -79,6 +80,26 @@ public protocol BluetoothDriver: AnyObject {
     func disconnect(peripheral: any SensorPeripheral)
     
     var onUpdate: (() -> Void)? { get set }
+    var onError: ((AppError.BluetoothError) -> Void)? { get set }
+}
+
+public extension BluetoothDriver {
+    var pendingConnectionIDs: Set<UUID> { [] }
+}
+
+/// Abstracts the FTMS Control Point write channel so FTMS handshake logic can be tested without CoreBluetooth hardware.
+@MainActor
+public protocol FTMSControlPointTransport: AnyObject {
+    var isConnected: Bool { get }
+    var hasControlPoint: Bool { get }
+    func writeControlPoint(_ data: Data)
+}
+
+/// Abstracts secure credential persistence (Keychain in production, in-memory in tests).
+public protocol SecretStoring: Sendable {
+    func saveString(_ value: String, service: String, account: String)
+    func readString(service: String, account: String) -> String?
+    func delete(service: String, account: String)
 }
 
 // MARK: - Location Protocol

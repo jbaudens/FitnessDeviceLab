@@ -69,14 +69,13 @@ struct UsabilityAndHIGTests {
         let manager = WorkoutSessionManager(
             settings: settings,
             locationProvider: MockLocationProvider(),
-            sessionTimer: SessionTimer(),
+            sessionTimer: SessionTimer(autoStartSystemTimer: false),
             recorderA: SessionRecorder(settings: settings),
             recorderB: SessionRecorder(settings: settings),
             errorManager: errorManager
         )
-        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager)
-        let suiteName = "com.fitnessdevicelab.tests.summary.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager, driver: MockBluetoothDriver())
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         
         let vm = WorkoutPlayerViewModel(workoutManager: manager, bluetoothManager: bluetooth, settings: settings, defaults: defaults)
@@ -110,14 +109,13 @@ struct UsabilityAndHIGTests {
         let manager = WorkoutSessionManager(
             settings: settings,
             locationProvider: MockLocationProvider(),
-            sessionTimer: SessionTimer(),
+            sessionTimer: SessionTimer(autoStartSystemTimer: false),
             recorderA: SessionRecorder(settings: settings),
             recorderB: SessionRecorder(settings: settings),
             errorManager: errorManager
         )
-        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager)
-        let suiteName = "com.fitnessdevicelab.tests.sensors.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager, driver: MockBluetoothDriver())
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         
         let vm = WorkoutPlayerViewModel(workoutManager: manager, bluetoothManager: bluetooth, settings: settings, defaults: defaults)
@@ -172,7 +170,7 @@ struct UsabilityAndHIGTests {
     
     @Test func autoStartOnPedalingStartsRecordingOnlyWhenEnabled() {
         let settings = MockSettingsProvider()
-        let timer = SessionTimer()
+        let timer = SessionTimer(autoStartSystemTimer: false)
         let manager = WorkoutSessionManager(
             settings: settings,
             locationProvider: MockLocationProvider(),
@@ -201,8 +199,7 @@ struct UsabilityAndHIGTests {
     // MARK: - WorkoutEditorViewModel Undo/Redo, Dirty Tracking & AI Undo
     
     @Test func editorSupportsUndoRedoDirtyStateAndRevertsAIToolEdits() async {
-        let suiteName = "com.fitnessdevicelab.tests.editor.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let repo = WorkoutRepository.createForTesting(storageKey: "workouts", userDefaults: defaults)
         

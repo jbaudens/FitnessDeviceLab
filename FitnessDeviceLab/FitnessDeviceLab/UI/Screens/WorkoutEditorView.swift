@@ -165,6 +165,7 @@ struct WorkoutEditorView: View {
                         .foregroundColor(settings.geminiApiKey == nil ? .secondary : .blue)
                 }
                 .accessibilityLabel("AI Workout Coach")
+                .accessibilityIdentifier("editor_assistant_button")
             }
             
             ToolbarItem(placement: .confirmationAction) {
@@ -175,6 +176,7 @@ struct WorkoutEditorView: View {
                 }
                 .fontWeight(.bold)
                 .disabled(!vm.canSave)
+                .accessibilityIdentifier("editor_save_button")
             }
         }
         .confirmationDialog(

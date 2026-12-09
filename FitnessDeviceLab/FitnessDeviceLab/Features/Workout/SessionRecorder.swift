@@ -20,10 +20,12 @@ public class SessionRecorder {
     public let engine: DataFieldEngine
     
     private let settings: SettingsProvider
+    private let exportDirectory: URL?
     
-    public init(settings: SettingsProvider) {
+    public init(settings: SettingsProvider, exportDirectory: URL? = nil, now: @escaping () -> Date = Date.init) {
         self.settings = settings
-        self.engine = DataFieldEngine(settings: settings)
+        self.exportDirectory = exportDirectory
+        self.engine = DataFieldEngine(settings: settings, now: now)
     }
     
     public func prepare() {
@@ -79,7 +81,7 @@ public class SessionRecorder {
 
         let tcxExporter = TCXExporter()
         do {
-            let tcx = try tcxExporter.encode(metadata: metadata, trackpoints: trackpoints, userWeight: settings.userWeight, laps: laps)
+            let tcx = try tcxExporter.encode(metadata: metadata, trackpoints: trackpoints, userWeight: settings.userWeight, laps: laps, outputDirectory: exportDirectory)
             files.append(tcx)
         } catch {
             print("TCX Encoding Error: \(error.localizedDescription)")
@@ -97,10 +99,10 @@ public class SessionRecorder {
             )
             let startTime = trackpoints.first?.time ?? Date()
             let filename = FileNameGenerator.generate(metadata: metadata, startTime: startTime, extension: "fit")
-            guard let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            guard let targetDirectory = exportDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
                 throw AppError.export(.failedToGenerate("Unable to locate documents directory."))
             }
-            let fileURL = documentsURL.appendingPathComponent(filename)
+            let fileURL = targetDirectory.appendingPathComponent(filename)
             
             try fitData.write(to: fileURL, options: .atomic)
             files.append(fileURL)

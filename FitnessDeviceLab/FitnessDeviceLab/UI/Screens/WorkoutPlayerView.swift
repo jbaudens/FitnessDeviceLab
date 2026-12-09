@@ -294,6 +294,7 @@ struct WorkoutPlayerContentView: View {
                 
                 SessionSummaryCard(files: viewModel.workoutManager.exportedFiles, engine: selectedRecorder.engine)
                     .padding(.horizontal)
+                    .accessibilityIdentifier("session_summary_card")
                 
                 if bothActive {
                     Button {
@@ -307,6 +308,7 @@ struct WorkoutPlayerContentView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)
                     .padding(.horizontal)
+                    .accessibilityIdentifier("compare_sensors_button")
                 }
                 
                 // Primary non-destructive Done exit (keeps files saved on disk)
@@ -338,6 +340,7 @@ struct WorkoutPlayerContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .padding(.horizontal)
+                .accessibilityIdentifier("discard_session_button")
                 .alert("Discard Session?", isPresented: $viewModel.showingDiscardConfirmation) {
                     Button("Cancel", role: .cancel) { }
                     Button("Discard", role: .destructive) {
@@ -551,12 +554,14 @@ struct WorkoutPlayerContentView: View {
             Text("Workout Setup")
                 .font(.title2)
                 .fontWeight(.bold)
+                .accessibilityIdentifier("workout_setup_header")
             Spacer()
             Button("Clear All") {
                 viewModel.clearAllSelections()
             }
             .font(.caption)
             .buttonStyle(.bordered)
+            .accessibilityIdentifier("clear_all_selections_button")
         }
         .padding(.bottom, 8)
     }
@@ -641,6 +646,7 @@ struct WorkoutPlayerContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.blue)
+                .accessibilityIdentifier("reload_session_button")
             } else {
                 Button(action: {
                     viewModel.loadWorkout()
@@ -653,6 +659,7 @@ struct WorkoutPlayerContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
                 .disabled(!viewModel.hasAnyAssignedSensor)
+                .accessibilityIdentifier("start_session_button")
                 
                 if !viewModel.hasAnyAssignedSensor {
                     Text("Assign at least one sensor to Set A or Set B above to continue.")
@@ -687,6 +694,7 @@ struct FreeRideHeader: View {
             VStack(alignment: .center, spacing: 2) {
                 Text("LAP \(workoutManager.laps.count)")
                     .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .accessibilityIdentifier("cockpit_lap_label")
                 Text(formatDuration(workoutManager.laps.last?.duration ?? 0))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .foregroundColor(.secondary)

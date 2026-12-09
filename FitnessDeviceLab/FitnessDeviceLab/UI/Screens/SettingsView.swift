@@ -32,6 +32,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.bordered)
                             .padding(.top, 12)
+                            .accessibilityIdentifier("settings_reset_button")
                         }
                         .padding(24)
                         .frame(maxWidth: 500)
@@ -104,6 +105,7 @@ struct SettingsView: View {
                         } label: {
                             Text("Reset All Settings")
                         }
+                        .accessibilityIdentifier("settings_reset_button")
                     }
                 }
             }
@@ -278,6 +280,7 @@ struct SettingsView: View {
         Divider()
         Toggle("Manual Altitude Override", isOn: $viewModel.useAltitudeOverride)
             .font(.subheadline.weight(.medium))
+            .accessibilityIdentifier("settings_altitude_override_toggle")
             .onChange(of: viewModel.useAltitudeOverride) { _, newValue in
                 viewModel.updateAltitudeOverrideToggle(newValue)
             }
@@ -313,6 +316,7 @@ struct SettingsView: View {
             ))
             .textFieldStyle(.roundedBorder)
             .frame(width: 200)
+            .accessibilityIdentifier("settings_api_key_field")
         }
     }
     
@@ -358,6 +362,7 @@ struct SettingsView: View {
                 // Manual Entry / Display
                 TextField("", value: clampedValue, format: .number.precision(.fractionLength(step < 1 ? 1 : 0)))
                     .focused($isNumericFieldFocused)
+                    .accessibilityIdentifier("settings_field_\(title.lowercased().replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: ".", with: ""))")
                     .multilineTextAlignment(.center)
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
                     .monospacedDigit()

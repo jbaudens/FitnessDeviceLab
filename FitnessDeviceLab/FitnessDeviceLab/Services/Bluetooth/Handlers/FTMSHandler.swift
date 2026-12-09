@@ -26,6 +26,17 @@ class FTMSHandler {
     internal let maxControlRetries = 3
     @ObservationIgnored
     private var retryTask: Task<Void, Never>?
+    @ObservationIgnored
+    private let retryDelay: Duration
+    
+    init(retryDelay: Duration = .seconds(1.0)) {
+        self.retryDelay = retryDelay
+    }
+    
+    /// Awaits any scheduled control-retry task (primarily for deterministic testing).
+    internal func waitForRetry() async {
+        await retryTask?.value
+    }
     
     func parseFeatures(data: Data, peripheral: DiscoveredPeripheral) {
         parseFeatures(data: data)
@@ -72,7 +83,7 @@ class FTMSHandler {
         controlRetryCount = 0
     }
     
-    func handleControlPointResponse(data: Data, peripheral: DiscoveredPeripheral) {
+    func handleControlPointResponse(data: Data, peripheral: any FTMSControlPointTransport) {
         guard data.count >= 3 else { return }
         let responseCode = data[0]
         let requestOpCode = data[1]
@@ -90,8 +101,9 @@ class FTMSHandler {
                     controlRetryCount += 1
                     sendResetMachine(peripheral: peripheral)
                     retryTask?.cancel()
+                    let delay = retryDelay
                     retryTask = Task { [weak self, weak peripheral] in
-                        try? await Task.sleep(for: .seconds(1.0))
+                        try? await Task.sleep(for: delay)
                         guard !Task.isCancelled, let self, let peripheral, peripheral.isConnected else { return }
                         self.requestControl(peripheral: peripheral)
                     }
@@ -115,25 +127,22 @@ class FTMSHandler {
         }
     }
     
-    private func sendStartMachine(peripheral: DiscoveredPeripheral) {
-        guard let cp = peripheral.controlPointCharacteristic else { return }
-        let startData = Data([0x07])
-        peripheral.peripheral.writeValue(startData, for: cp, type: .withResponse)
+    private func sendStartMachine(peripheral: any FTMSControlPointTransport) {
+        guard peripheral.hasControlPoint else { return }
+        peripheral.writeControlPoint(Data([0x07]))
     }
     
-    private func sendResetMachine(peripheral: DiscoveredPeripheral) {
-        guard let cp = peripheral.controlPointCharacteristic else { return }
-        let resetData = Data([0x01])
-        peripheral.peripheral.writeValue(resetData, for: cp, type: .withResponse)
+    private func sendResetMachine(peripheral: any FTMSControlPointTransport) {
+        guard peripheral.hasControlPoint else { return }
+        peripheral.writeControlPoint(Data([0x01]))
     }
     
-    private func requestControl(peripheral: DiscoveredPeripheral) {
-        guard let cp = peripheral.controlPointCharacteristic else { return }
-        let requestControlData = Data([0x00])
-        peripheral.peripheral.writeValue(requestControlData, for: cp, type: .withResponse)
+    private func requestControl(peripheral: any FTMSControlPointTransport) {
+        guard peripheral.hasControlPoint else { return }
+        peripheral.writeControlPoint(Data([0x00]))
     }
     
-    private func processPendingCommands(peripheral: DiscoveredPeripheral) {
+    private func processPendingCommands(peripheral: any FTMSControlPointTransport) {
         if let pwr = pendingPower {
             pendingPower = nil
             setTargetPower(pwr, peripheral: peripheral)
@@ -173,8 +182,8 @@ class FTMSHandler {
         pendingPower = nil
     }
     
-    func setTargetPower(_ watts: Int, peripheral: DiscoveredPeripheral) {
-        guard let cp = peripheral.controlPointCharacteristic else { return }
+    func setTargetPower(_ watts: Int, peripheral: any FTMSControlPointTransport) {
+        guard peripheral.hasControlPoint else { return }
         
         if !isControlRequested {
             queuePendingPower(watts)
@@ -189,11 +198,11 @@ class FTMSHandler {
         }
         
         let data = encodeTargetPower(watts)
-        peripheral.peripheral.writeValue(data, for: cp, type: .withResponse)
+        peripheral.writeControlPoint(data)
     }
     
-    func setResistanceLevel(_ level: Double, peripheral: DiscoveredPeripheral) {
-        guard let cp = peripheral.controlPointCharacteristic else { return }
+    func setResistanceLevel(_ level: Double, peripheral: any FTMSControlPointTransport) {
+        guard peripheral.hasControlPoint else { return }
         
         if !isControlRequested {
             queuePendingResistance(level)
@@ -208,6 +217,6 @@ class FTMSHandler {
         }
         
         let data = encodeResistanceLevel(level)
-        peripheral.peripheral.writeValue(data, for: cp, type: .withResponse)
+        peripheral.writeControlPoint(data)
     }
 }

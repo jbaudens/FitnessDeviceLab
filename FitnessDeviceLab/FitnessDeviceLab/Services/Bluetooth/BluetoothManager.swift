@@ -19,25 +19,28 @@ public class BluetoothManager: NSObject {
     }
     
     // MARK: - Internal State
-    private let realDriver: RealBluetoothDriver
+    private let driver: any BluetoothDriver
     private let settings: SettingsProvider
     private let errorManager: ErrorManager
     private var simulatedPeripherals: [SimulatedPeripheral] = []
     
-    public init(settings: SettingsProvider, errorManager: ErrorManager) {
-        let rd = RealBluetoothDriver()
-        self.realDriver = rd
+    /// When `true`, newly created simulated peripherals produce deterministic jitter-free telemetry (useful for UI tests).
+    public var deterministicSimulation: Bool = false
+    
+    public init(settings: SettingsProvider, errorManager: ErrorManager, driver: (any BluetoothDriver)? = nil) {
+        let resolvedDriver = driver ?? RealBluetoothDriver()
+        self.driver = resolvedDriver
         self.settings = settings
         self.errorManager = errorManager
         super.init()
         
-        // Link the real driver's state to our orchestrator
-        realDriver.onUpdate = { [weak self] in
+        // Link the driver's state to our orchestrator
+        self.driver.onUpdate = { [weak self] in
             guard let self = self else { return }
             let oldState = self.state
-            self.state = self.realDriver.state
-            self.isScanning = self.realDriver.isScanning
-            self.connectingPeripheralIDs = self.realDriver.pendingConnectionIDs
+            self.state = self.driver.state
+            self.isScanning = self.driver.isScanning
+            self.connectingPeripheralIDs = self.driver.pendingConnectionIDs
             self.refreshCombinedPeripherals()
             
             // Report errors if state changed to a failure state
@@ -53,13 +56,14 @@ public class BluetoothManager: NSObject {
             }
         }
         
-        realDriver.onError = { [weak self] bleError in
+        self.driver.onError = { [weak self] bleError in
             self?.errorManager.report(.bluetooth(bleError))
         }
         
         // Initial sync
-        self.state = realDriver.state
-        self.isScanning = realDriver.isScanning
+        self.state = self.driver.state
+        self.isScanning = self.driver.isScanning
+        self.connectingPeripheralIDs = self.driver.pendingConnectionIDs
         self.refreshCombinedPeripherals()
     }
     
@@ -67,13 +71,13 @@ public class BluetoothManager: NSObject {
     
     private func refreshCombinedPeripherals() {
         // We update the stored property explicitly to trigger UI refresh
-        self.peripherals = realDriver.peripherals + simulatedPeripherals
+        self.peripherals = driver.peripherals + simulatedPeripherals
     }
     
     // MARK: - Simulation Controls
     
     public func addSimulatedDevice(name: String) {
-        let sim = SimulatedPeripheral(name: name, settings: settings)
+        let sim = SimulatedPeripheral(name: name, settings: settings, deterministic: deterministicSimulation)
         simulatedPeripherals.append(sim)
         refreshCombinedPeripherals()
     }
@@ -90,11 +94,11 @@ public class BluetoothManager: NSObject {
     // MARK: - Standard Actions
     
     public func startScanning() {
-        realDriver.startScanning()
+        driver.startScanning()
     }
     
     public func stopScanning() {
-        realDriver.stopScanning()
+        driver.stopScanning()
     }
     
     public func connect(peripheral: any SensorPeripheral) {
@@ -102,7 +106,7 @@ public class BluetoothManager: NSObject {
             sim.isConnected = true
             refreshCombinedPeripherals()
         } else {
-            realDriver.connect(peripheral: peripheral)
+            driver.connect(peripheral: peripheral)
         }
     }
     
@@ -111,14 +115,14 @@ public class BluetoothManager: NSObject {
             sim.isConnected = false
             refreshCombinedPeripherals()
         } else {
-            realDriver.disconnect(peripheral: peripheral)
+            driver.disconnect(peripheral: peripheral)
         }
     }
 }
 
 // MARK: - Real Bluetooth Driver Implementation
 
-internal class RealBluetoothDriver: NSObject, CBCentralManagerDelegate {
+internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerDelegate {
     var state: CBManagerState = .unknown
     var isScanning = false
     var peripherals: [any SensorPeripheral] = []

@@ -81,8 +81,9 @@ struct TrainerSetpointCalculatorTests {
         #expect(setpoint == 100)
     }
     
-    @Test func testHRControlAdjustment() async throws {
-        let calculator = TrainerSetpointCalculator()
+    @Test func testHRControlAdjustment() {
+        let clock = TestClock()
+        let calculator = TrainerSetpointCalculator(now: clock.now)
         let step = WorkoutStep(duration: 60, targetHeartRatePercent: 0.8) // 80% LTHR = 136 BPM
 
         // 1st tick: Initial base (100W)
@@ -103,14 +104,10 @@ struct TrainerSetpointCalculatorTests {
         let setpoint1 = calculator.calculate(input: input1)
         #expect(setpoint1 == 119) // round(119.2)
 
-        // Sleep to ensure dt is approx 1.0 for the second tick to make iTerm predictable
-        try await Task.sleep(nanoseconds: 1_000_000_000)
-
-        // 2nd tick: 
-        // Current base = 119.2. Error = 6. ErrorChange = 0.
-        // pTerm = 0
-        // iTerm = 6 * 0.01 * 1.0 * 20 = 1.2 (approx)
-        // Adjustment = 1.2. New base = 119.2 + 1.2 = 120.4 -> 120
+        // Advance deterministic clock by exactly 1.0s (no Task.sleep)
+        // Current base = 119.2 exceeds expectedPower (100W) by >5% FTP, so dynamic damping (0.2x) applies:
+        // pTerm = 0, iTerm = 1.2 -> damped adjustment = 0.24 -> 119.44 -> rounds to 119
+        clock.advance(by: 1.0)
         let input2 = TrainerSetpointCalculator.Input(
             currentStep: step,
             nextStep: nil,
@@ -121,12 +118,25 @@ struct TrainerSetpointCalculatorTests {
             difficultyScale: 1.0,
             currentHR: 130 
         )
-        let setpoint2 = calculator.calculate(input: input2)
-        if let s2 = setpoint2 {
-            #expect((119...121).contains(s2))
-        } else {
-            #expect(setpoint2 != nil)
+        #expect(calculator.calculate(input: input2) == 119)
+        
+        // After 3 more 1.0s ticks (+0.72W -> 120.16W), damped integral crawl crosses to 120W
+        var latestSetpoint: Int?
+        for t in 2...4 {
+            clock.advance(by: 1.0)
+            let input = TrainerSetpointCalculator.Input(
+                currentStep: step,
+                nextStep: nil,
+                timeInStep: Double(t),
+                isFinished: false,
+                ftp: 200,
+                lthr: 170,
+                difficultyScale: 1.0,
+                currentHR: 130
+            )
+            latestSetpoint = calculator.calculate(input: input)
         }
+        #expect(latestSetpoint == 120)
     }    
     @Test func testLookaheadAnticipation() async throws {
         let calculator = TrainerSetpointCalculator()

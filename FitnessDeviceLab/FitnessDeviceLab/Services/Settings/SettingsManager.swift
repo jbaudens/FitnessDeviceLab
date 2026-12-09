@@ -18,14 +18,15 @@ public protocol SettingsProvider: AnyObject, Observation.Observable {
 
 @Observable
 public class SettingsManager: SettingsProvider {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let secretStore: any SecretStoring
 
     public var geminiApiKey: String? {
         didSet {
             if let val = geminiApiKey {
-                KeychainHelper.saveString(val, service: "com.fitnessdevicelab.gemini", account: "api_key")
+                secretStore.saveString(val, service: "com.fitnessdevicelab.gemini", account: "api_key")
             } else {
-                KeychainHelper.delete(service: "com.fitnessdevicelab.gemini", account: "api_key")
+                secretStore.delete(service: "com.fitnessdevicelab.gemini", account: "api_key")
             }
         }
     }
@@ -125,8 +126,10 @@ public class SettingsManager: SettingsProvider {
     public func setAudioCuesEnabled(_ value: Bool) { audioCuesEnabled = value }
     public func setAutoStartOnPedaling(_ value: Bool) { autoStartOnPedaling = value }
 
-    public init() {
-        self.geminiApiKey = KeychainHelper.readString(service: "com.fitnessdevicelab.gemini", account: "api_key")
+    public init(defaults: UserDefaults = .standard, secretStore: any SecretStoring = KeychainSecretStore()) {
+        self.defaults = defaults
+        self.secretStore = secretStore
+        self.geminiApiKey = secretStore.readString(service: "com.fitnessdevicelab.gemini", account: "api_key")
 
         let savedFTP = defaults.double(forKey: "userFTP")
         self.userFTP = savedFTP > 0 ? savedFTP : 250.0
