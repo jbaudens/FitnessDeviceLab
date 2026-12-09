@@ -8,6 +8,7 @@ struct ContentView: View {
     
     let workoutManager: WorkoutSessionManager
     let settingsManager: SettingsManager
+    var workoutRepository: WorkoutRepository = .shared
     
     @Environment(ErrorManager.self) private var errorManager
 
@@ -130,7 +131,7 @@ struct ContentView: View {
     private var libraryTab: some View {
         NavigationStack(path: $navigationManager.libraryPath) {
             WorkoutLibraryView(
-                repository: WorkoutRepository.shared,
+                repository: workoutRepository,
                 workoutManager: workoutManager,
                 settings: settingsManager,
                 navigationManager: navigationManager
@@ -140,7 +141,7 @@ struct ContentView: View {
                 case .detail(let workoutID):
                     WorkoutDetailView(
                         workoutID: workoutID,
-                        repository: WorkoutRepository.shared,
+                        repository: workoutRepository,
                         userFTP: settingsManager.userFTP,
                         userLTHR: Double(settingsManager.userLTHR),
                         onSelect: { selected in
@@ -153,14 +154,15 @@ struct ContentView: View {
                             navigationManager.selectedTab = .workout
                         },
                         onEdit: {
-                            let workout = WorkoutRepository.shared.allWorkouts.first(where: { $0.id == workoutID })
+                            let workout = workoutRepository.allWorkouts.first(where: { $0.id == workoutID })
                             navigationManager.navigateToWorkoutEditor(workout)
                         }
                     )
                 case .editor(let workoutID):
-                    let workout = workoutID.flatMap { id in WorkoutRepository.shared.allWorkouts.first(where: { $0.id == id }) }
+                    let workout = workoutID.flatMap { id in workoutRepository.allWorkouts.first(where: { $0.id == id }) }
                     WorkoutEditorView(
                         workout: workout,
+                        repository: workoutRepository,
                         settings: settingsManager,
                         onSaved: { saved in
                             if workoutManager.selectedWorkout?.id == saved.id && !workoutManager.isRecording {

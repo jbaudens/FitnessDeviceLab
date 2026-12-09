@@ -6,19 +6,23 @@ import Foundation
 struct WorkoutSessionManagerTests {
 
     func makeSUT() -> (WorkoutSessionManager, SessionTimer, MockSettingsProvider, MockLocationProvider) {
+        let clock = TestClock()
         let settings = MockSettingsProvider()
         let location = MockLocationProvider()
-        let timer = SessionTimer()
+        let timer = SessionTimer(autoStartSystemTimer: false, now: clock.now)
         let error = ErrorManager()
-        let recorderA = SessionRecorder(settings: settings)
-        let recorderB = SessionRecorder(settings: settings)
+        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("WSMTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let recorderA = SessionRecorder(settings: settings, exportDirectory: exportDir, now: clock.now)
+        let recorderB = SessionRecorder(settings: settings, exportDirectory: exportDir, now: clock.now)
         let sut = WorkoutSessionManager(
             settings: settings, 
             locationProvider: location, 
             sessionTimer: timer,
             recorderA: recorderA,
             recorderB: recorderB,
-            errorManager: error
+            errorManager: error,
+            now: clock.now
         )
         return (sut, timer, settings, location)
     }
@@ -236,9 +240,8 @@ struct WorkoutSessionManagerTests {
         #expect(sut.isLoaded == false)
         #expect(sut.isSaving == true)
         
-        // Wait for the Task in stopWorkout to complete
-        // Since it's a @MainActor Task, it should run on the next runloop cycle
-        await Task.yield()
+        // Deterministically await the background save Task
+        await sut.waitForPendingSave()
         
         #expect(sut.isSaving == false)
     }

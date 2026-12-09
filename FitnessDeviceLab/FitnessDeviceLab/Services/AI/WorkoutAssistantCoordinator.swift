@@ -234,7 +234,7 @@ public final class WorkoutAssistantCoordinator {
                let repeats = asInt(args["repeats"]) {
                 guard start >= 0, end < viewModel.steps.count, start <= end, repeats > 0 else { 
                     print("Error: duplicate_block invalid range or repeats: \(start)-\(end), repeats: \(repeats) (count: \(viewModel.steps.count))")
-                    return 
+                    break
                 }
                 let cappedRepeats = min(repeats, 50)
                 let block = Array(viewModel.steps[start...end])

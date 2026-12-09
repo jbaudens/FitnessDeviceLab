@@ -5,7 +5,7 @@ struct WorkoutLibraryView: View {
     @State private var workoutToDelete: StructuredWorkout? = nil
     let navigationManager: NavigationManager
     
-    init(repository: WorkoutRepository, workoutManager: WorkoutSessionManager, settings: SettingsManager, navigationManager: NavigationManager) {
+    init(repository: WorkoutRepository, workoutManager: WorkoutSessionManager, settings: SettingsProvider, navigationManager: NavigationManager) {
         self.navigationManager = navigationManager
         _viewModel = State(initialValue: LibraryViewModel(repository: repository, workoutManager: workoutManager, settings: settings, navigationManager: navigationManager))
     }
@@ -22,6 +22,7 @@ struct WorkoutLibraryView: View {
                             FilterBadge(name: "All Zones", color: .secondary, isSelected: vm.selectedZoneFilter == nil) {
                                 vm.selectedZoneFilter = nil
                             }
+                            .accessibilityIdentifier("zone_filter_all")
                             
                             ForEach(WorkoutZone.allCases) { zone in
                                 FilterBadge(
@@ -31,6 +32,7 @@ struct WorkoutLibraryView: View {
                                 ) {
                                     vm.selectedZoneFilter = zone
                                 }
+                                .accessibilityIdentifier("zone_filter_z\(zone.rawValue)")
                             }
                         }
                         .padding(.horizontal)
@@ -41,18 +43,22 @@ struct WorkoutLibraryView: View {
                         FilterBadge(name: "All Metrics", color: .secondary, isSelected: vm.selectedMetricFilter == nil) {
                             vm.selectedMetricFilter = nil
                         }
+                        .accessibilityIdentifier("metric_filter_all")
                         
                         FilterBadge(name: "Power Only", color: .yellow, isSelected: vm.selectedMetricFilter == .power) {
                             vm.selectedMetricFilter = .power
                         }
+                        .accessibilityIdentifier("metric_filter_power")
                         
                         FilterBadge(name: "HR Only", color: .red, isSelected: vm.selectedMetricFilter == .heartRate) {
                             vm.selectedMetricFilter = .heartRate
                         }
+                        .accessibilityIdentifier("metric_filter_hr")
                         
                         FilterBadge(name: "Hybrid", color: .purple, isSelected: vm.selectedMetricFilter == .hybrid) {
                             vm.selectedMetricFilter = .hybrid
                         }
+                        .accessibilityIdentifier("metric_filter_hybrid")
                     }
                     .padding(.horizontal)
                 }
@@ -68,6 +74,7 @@ struct WorkoutLibraryView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.blue)
+                    .accessibilityIdentifier("create_workout_button")
                     
                     Menu {
                         Section("Order") {
@@ -112,6 +119,7 @@ struct WorkoutLibraryView: View {
                         .cornerRadius(8)
                     }
                     .foregroundColor(.primary)
+                    .accessibilityIdentifier("library_sort_menu")
                     
                     Spacer()
                 }

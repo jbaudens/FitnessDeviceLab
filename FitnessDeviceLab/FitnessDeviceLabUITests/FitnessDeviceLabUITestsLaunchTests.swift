@@ -1,16 +1,9 @@
-//
-//  FitnessDeviceLabUITestsLaunchTests.swift
-//  FitnessDeviceLabUITests
-//
-//  Created by JB Baudens on 2/27/26.
-//
-
 import XCTest
 
 final class FitnessDeviceLabUITestsLaunchTests: XCTestCase {
 
     override class var runsForEachTargetApplicationUIConfiguration: Bool {
-        true
+        false
     }
 
     override func setUpWithError() throws {
@@ -18,12 +11,12 @@ final class FitnessDeviceLabUITestsLaunchTests: XCTestCase {
     }
 
     @MainActor
-    func testLaunch() throws {
+    func testLaunchDisplaysDevicesScreen() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-UITesting", "-ResetState"]
         app.launch()
 
-        // Insert steps here to perform after app launch but before taking a screenshot,
-        // such as logging into a test account or navigating somewhere in the app
+        XCTAssertTrue(app.navigationBars["Devices"].waitForExistence(timeout: 5), "App should launch directly onto the Devices screen")
 
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "Launch Screen"

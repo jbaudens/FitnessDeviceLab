@@ -48,7 +48,7 @@ public final class GeminiAdapter: LLMProvider, @unchecked Sendable {
         }
     }
     
-    private func mapError(_ error: Error) -> Error {
+    internal func mapError(_ error: Error) -> Error {
         if let genError = error as? GenerateContentError {
             switch genError {
             case .internalError(let underlying):
@@ -141,7 +141,7 @@ public final class GeminiAdapter: LLMProvider, @unchecked Sendable {
         return "unknown_function"
     }
     
-    private func parseToolContent(_ content: String) -> JSONObject {
+    internal func parseToolContent(_ content: String) -> JSONObject {
         guard let data = content.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return ["result": .string(content)]

@@ -233,13 +233,12 @@ struct AIAssistantAndUITests {
     }
     
     @Test func testLibrarySelectWorkoutDoesNotOverwriteActiveRecordingWorkout() {
-        let storageKey = "com.fitnessdevicelab.tests.select.\(UUID().uuidString)"
-        let defaults = UserDefaults.standard
-        defer { defaults.removeObject(forKey: storageKey) }
+        let (defaults, suiteName) = makeIsolatedUserDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         
-        let repo = WorkoutRepository.createForTesting(storageKey: storageKey, userDefaults: defaults)
-        let settings = SettingsManager()
-        let timer = SessionTimer()
+        let repo = WorkoutRepository.createForTesting(storageKey: "workouts", userDefaults: defaults)
+        let settings = MockSettingsProvider()
+        let timer = SessionTimer(autoStartSystemTimer: false)
         let errorManager = ErrorManager()
         let manager = WorkoutSessionManager(
             settings: settings,
@@ -271,12 +270,12 @@ struct AIAssistantAndUITests {
         let manager = WorkoutSessionManager(
             settings: settings,
             locationProvider: MockLocationProvider(),
-            sessionTimer: SessionTimer(),
+            sessionTimer: SessionTimer(autoStartSystemTimer: false),
             recorderA: SessionRecorder(settings: settings),
             recorderB: SessionRecorder(settings: settings),
             errorManager: errorManager
         )
-        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager)
+        let bluetooth = BluetoothManager(settings: settings, errorManager: errorManager, driver: MockBluetoothDriver())
         let vm = WorkoutPlayerViewModel(workoutManager: manager, bluetoothManager: bluetooth, settings: settings)
         
         #expect(vm.recorderA === manager.recorderA)
@@ -332,5 +331,198 @@ struct AIAssistantAndUITests {
         )
         locManager.locationManager(dummyCLManager, didUpdateLocations: [invalidAlt])
         #expect(locManager.currentAltitude == nil)
+    }
+    
+    // MARK: - Additional AI Coordinator, Tooling, GeminiAdapter & AnyCodable Coverage
+    
+    @Test func testResetAddMetadataDuplicateBlockHappyPathAndCap() async {
+        let settings = MockSettingsProvider()
+        settings.geminiApiKey = "test-api-key"
+        let vm = WorkoutEditorViewModel()
+        
+        let resetCall = AIToolCall(
+            id: "r1",
+            functionName: "reset_workout",
+            arguments: [
+                "name": AnyCodable("VO2 Intervals"),
+                "description": AnyCodable("High intensity"),
+                "steps": AnyCodable([
+                    ["duration": 300, "targetPowerPercent": 0.5, "endTargetPowerPercent": 0.7, "type": "warmup"],
+                    ["duration": 180, "targetPowerPercent": 1.15, "targetCadence": 95, "type": "work"],
+                    ["duration": 180, "targetPowerPercent": 0.5, "type": "recovery"]
+                ])
+            ]
+        )
+        let dupCall = AIToolCall(
+            id: "d1",
+            functionName: "duplicate_block",
+            arguments: [
+                "start": AnyCodable(1),
+                "end": AnyCodable(2),
+                "repeats": AnyCodable(2)
+            ]
+        )
+        let addCall = AIToolCall(
+            id: "a1",
+            functionName: "add_steps",
+            arguments: [
+                "steps": AnyCodable([
+                    ["duration": 300, "targetPowerPercent": 0.45, "type": "cooldown"]
+                ])
+            ]
+        )
+        let metaCall = AIToolCall(
+            id: "m1",
+            functionName: "set_metadata",
+            arguments: [
+                "name": AnyCodable("3x3m VO2 Max"),
+                "description": AnyCodable("Updated description")
+            ]
+        )
+        
+        let provider = StubLLMProvider(responses: [
+            AIChatMessage(role: .assistant, content: "", toolCalls: [resetCall, dupCall, addCall, metaCall]),
+            AIChatMessage(role: .assistant, content: "Built a 3x3m VO2 Max workout.")
+        ])
+        let coordinator = WorkoutAssistantCoordinator(viewModel: vm, settings: settings, provider: provider)
+        
+        await coordinator.sendUserMessage("Create 3x3m VO2 Max")
+        
+        #expect(vm.name == "3x3m VO2 Max")
+        #expect(vm.description == "Updated description")
+        // 3 initial + (2 repeats * 2 steps) + 1 cooldown = 8 steps
+        #expect(vm.steps.count == 8)
+        #expect(vm.steps[0].isRamp == true)
+        #expect(vm.steps[1].targetCadence == 95)
+        #expect(vm.steps.last?.type == .cooldown)
+        // Duplicated step IDs must all be unique
+        #expect(Set(vm.steps.map(\.id)).count == 8)
+        
+        // Verify 50-repeat safety cap
+        let capCall = AIToolCall(
+            id: "cap1",
+            functionName: "duplicate_block",
+            arguments: [
+                "start": AnyCodable(0),
+                "end": AnyCodable(0),
+                "repeats": AnyCodable(200)
+            ]
+        )
+        provider.queuedResponses = [
+            AIChatMessage(role: .assistant, content: "", toolCalls: [capCall]),
+            AIChatMessage(role: .assistant, content: "Capped.")
+        ]
+        await coordinator.sendUserMessage("Repeat 200 times")
+        #expect(vm.steps.count == 58) // 8 + 50 cap
+    }
+    
+    @Test func testInvalidDuplicateBlockStillEmitsToolResponseForBalancedGeminiHistory() async {
+        let settings = MockSettingsProvider()
+        settings.geminiApiKey = "test-api-key"
+        let vm = WorkoutEditorViewModel(workout: StructuredWorkout(
+            name: "Base",
+            description: "",
+            steps: [WorkoutStep(duration: 60, targetPowerPercent: 0.7)]
+        ))
+        
+        let badDup = AIToolCall(
+            id: "bad",
+            functionName: "duplicate_block",
+            arguments: ["start": AnyCodable(0), "end": AnyCodable(5), "repeats": AnyCodable(2)]
+        )
+        let meta = AIToolCall(
+            id: "meta",
+            functionName: "set_metadata",
+            arguments: ["name": AnyCodable("Renamed")]
+        )
+        let provider = StubLLMProvider(responses: [
+            AIChatMessage(role: .assistant, content: "", toolCalls: [badDup, meta]),
+            AIChatMessage(role: .assistant, content: "Done.")
+        ])
+        let coordinator = WorkoutAssistantCoordinator(viewModel: vm, settings: settings, provider: provider)
+        
+        await coordinator.sendUserMessage("Duplicate and rename")
+        
+        let toolMessages = coordinator.messages.filter { $0.role == .tool }
+        #expect(toolMessages.count == 2, "Every tool call must produce a matching tool response message")
+        #expect(vm.name == "Renamed")
+    }
+    
+    @Test func testCoordinatorIgnoresBlankMessagesClearsChatAndHandlesProviderErrors() async {
+        struct ThrowingProvider: LLMProvider {
+            func sendMessage(history: [AIChatMessage], tools: [AITool]) async throws -> AIChatMessage {
+                throw AssistantDisplayError("Simulated failure")
+            }
+        }
+        
+        let settings = MockSettingsProvider()
+        settings.geminiApiKey = "key"
+        let vm = WorkoutEditorViewModel()
+        let coordinator = WorkoutAssistantCoordinator(viewModel: vm, settings: settings, provider: ThrowingProvider())
+        
+        await coordinator.sendUserMessage("   \n  ")
+        #expect(coordinator.messages.count == 1) // Only system message
+        
+        await coordinator.sendUserMessage("Hello coach")
+        #expect(coordinator.isGenerating == false)
+        #expect(coordinator.errorMessage?.contains("Simulated failure") == true)
+        
+        coordinator.clearChat()
+        #expect(coordinator.messages.count == 1)
+        #expect(coordinator.messages.first?.role == .system)
+    }
+    
+    @Test func testGeminiAdapterSchemasToolParsingAndErrorMapping() throws {
+        let adapter = GeminiAdapter(apiKey: "dummy")
+        
+        // All registry tools map cleanly to Gemini FunctionDeclarations and encode to valid JSON
+        let declarations = WorkoutToolRegistry.tools.map { $0.toFunctionDeclaration() }
+        #expect(declarations.count == WorkoutToolRegistry.tools.count)
+        let encodedDeclarations = try JSONEncoder().encode(declarations)
+        let decodedJSON = String(data: encodedDeclarations, encoding: .utf8) ?? ""
+        #expect(decodedJSON.contains("\"reset_workout\""))
+        #expect(decodedJSON.contains("\"duplicate_block\""))
+        
+        // parseToolContent handles both JSON objects and plain text fallback
+        let parsedJSON = adapter.parseToolContent("{\"status\":\"ok\",\"count\":2}")
+        #expect(parsedJSON["status"] == .string("ok"))
+        #expect(parsedJSON["count"] == .number(2))
+        
+        let parsedPlain = adapter.parseToolContent("OK")
+        #expect(parsedPlain["result"] == .string("OK"))
+        
+        // mapError formats known GenerateContentError cases into user-facing messages
+        let keyErr = adapter.mapError(GenerateContentError.invalidAPIKey(message: "Bad key"))
+        #expect(keyErr.localizedDescription.contains("Invalid API Key"))
+        
+        let regionErr = adapter.mapError(GenerateContentError.unsupportedUserLocation)
+        #expect(regionErr.localizedDescription.contains("Unsupported Region"))
+        
+        let underlying = NSError(domain: "Test", code: 503, userInfo: [NSLocalizedDescriptionKey: "Overloaded"])
+        let internalErr = adapter.mapError(GenerateContentError.internalError(underlying: underlying))
+        #expect(internalErr.localizedDescription.contains("internal error"))
+    }
+    
+    @Test func testAnyCodableRoundTripEncodesAndDecodesAllJSONTypes() throws {
+        let payload: [String: AnyCodable] = [
+            "bool": AnyCodable(true),
+            "int": AnyCodable(42),
+            "double": AnyCodable(3.5),
+            "string": AnyCodable("hello"),
+            "null": AnyCodable(NSNull()),
+            "array": AnyCodable([1, "two", false] as [Any]),
+            "dict": AnyCodable(["nested": 99] as [String: Any])
+        ]
+        
+        let encoded = try JSONEncoder().encode(payload)
+        let decoded = try JSONDecoder().decode([String: AnyCodable].self, from: encoded)
+        
+        #expect(decoded["bool"]?.value as? Bool == true)
+        #expect(decoded["int"]?.value as? Int == 42)
+        #expect(decoded["double"]?.value as? Double == 3.5)
+        #expect(decoded["string"]?.value as? String == "hello")
+        #expect(decoded["null"]?.value is NSNull)
+        #expect((decoded["array"]?.value as? [Any])?.count == 3)
+        #expect((decoded["dict"]?.value as? [String: Any])?["nested"] as? Int == 99)
     }
 }

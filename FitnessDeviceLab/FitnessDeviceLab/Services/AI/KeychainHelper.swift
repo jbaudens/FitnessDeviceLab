@@ -57,3 +57,46 @@ extension KeychainHelper {
         return nil
     }
 }
+
+/// Production `SecretStoring` implementation backed by the Apple Keychain.
+public struct KeychainSecretStore: SecretStoring {
+    public init() {}
+    
+    public func saveString(_ value: String, service: String, account: String) {
+        KeychainHelper.saveString(value, service: service, account: account)
+    }
+    
+    public func readString(service: String, account: String) -> String? {
+        KeychainHelper.readString(service: service, account: account)
+    }
+    
+    public func delete(service: String, account: String) {
+        KeychainHelper.delete(service: service, account: account)
+    }
+}
+
+/// In-memory `SecretStoring` implementation for unit tests and isolated UI test runs.
+@MainActor
+public final class InMemorySecretStore: SecretStoring {
+    private var storage: [String: String] = [:]
+    
+    public init(initialValues: [String: String] = [:]) {
+        self.storage = initialValues
+    }
+    
+    private func key(service: String, account: String) -> String {
+        "\(service)::\(account)"
+    }
+    
+    public func saveString(_ value: String, service: String, account: String) {
+        storage[key(service: service, account: account)] = value
+    }
+    
+    public func readString(service: String, account: String) -> String? {
+        storage[key(service: service, account: account)]
+    }
+    
+    public func delete(service: String, account: String) {
+        storage.removeValue(forKey: key(service: service, account: account))
+    }
+}

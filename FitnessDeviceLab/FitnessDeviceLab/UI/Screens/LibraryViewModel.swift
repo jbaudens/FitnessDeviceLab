@@ -7,7 +7,7 @@ public class LibraryViewModel {
     private let repository: WorkoutRepository
     private let workoutManager: WorkoutSessionManager
     private let navigationManager: NavigationManager
-    public let settings: SettingsManager
+    public let settings: SettingsProvider
     
     public var searchText = ""
     public var selectedZoneFilter: WorkoutZone? = nil
@@ -29,7 +29,7 @@ public class LibraryViewModel {
         public var id: String { rawValue }
     }
     
-    public init(repository: WorkoutRepository, workoutManager: WorkoutSessionManager, settings: SettingsManager, navigationManager: NavigationManager) {
+    public init(repository: WorkoutRepository, workoutManager: WorkoutSessionManager, settings: SettingsProvider, navigationManager: NavigationManager) {
         self.repository = repository
         self.workoutManager = workoutManager
         self.settings = settings

@@ -10,10 +10,12 @@ public class WorkoutSessionManager {
     
     // MARK: - Controller Components
     public let trainerController = TrainerController()
-    private let setpointCalculator = TrainerSetpointCalculator()
+    private let setpointCalculator: TrainerSetpointCalculator
     private let sessionTimer: SessionTimer
     private let stateMachine = WorkoutStateMachine()
     private let hardwareOrchestrator: HardwareOrchestrator
+    private let now: () -> Date
+    private var saveTask: Task<Void, Never>?
     
     // MARK: - Workout State
     public var freeRideControlMode: FreeRideControlMode = .resistance
@@ -60,13 +62,16 @@ public class WorkoutSessionManager {
                 sessionTimer: SessionTimer,
                 recorderA: SessionRecorder,
                 recorderB: SessionRecorder,
-                errorManager: ErrorManager) {
+                errorManager: ErrorManager,
+                now: @escaping () -> Date = Date.init) {
         self.settings = settings
         self.locationProvider = locationProvider
         self.sessionTimer = sessionTimer
         self.recorderA = recorderA
         self.recorderB = recorderB
         self.errorManager = errorManager
+        self.now = now
+        self.setpointCalculator = TrainerSetpointCalculator(now: now)
         
         self.hardwareOrchestrator = HardwareOrchestrator(
             trainerController: trainerController,
@@ -152,7 +157,7 @@ public class WorkoutSessionManager {
     public func startRecording() {
         guard isLoaded, !isRecording else { return }
         
-        let start = Date()
+        let start = now()
         sessionStartTime = start
         lastRecordedElapsedTime = workoutElapsedTime
         
@@ -191,8 +196,8 @@ public class WorkoutSessionManager {
         lapManager.startNewLap(type: currentStepType, at: currentNominalTime())
     }
     
-    private func currentNominalTime(fallback now: Date = Date()) -> Date {
-        guard let start = sessionStartTime else { return now }
+    private func currentNominalTime(fallback fallbackNow: Date? = nil) -> Date {
+        guard let start = sessionStartTime else { return fallbackNow ?? now() }
         return start.addingTimeInterval(workoutElapsedTime)
     }
     
@@ -244,9 +249,9 @@ public class WorkoutSessionManager {
     
     @MainActor
     private func tick() {
-        let now = Date()
+        let currentTime = now()
         let altitude = locationProvider.currentAltitude ?? settings.altitudeOverride
-        let nominalTime = currentNominalTime(fallback: now)
+        let nominalTime = currentNominalTime(fallback: currentTime)
         
         // 1. Capture and drain RR intervals per distinct HR sensor to avoid cross-contamination or leaks
         let rrIntervalsA: [Double]
@@ -335,7 +340,7 @@ public class WorkoutSessionManager {
         setpointCalculator.reset()
         sessionTimer.stop()
         
-        Task { @MainActor in
+        saveTask = Task { @MainActor in
             defer { isSaving = false }
             var files: [URL] = []
             var reportedError: AppError?
@@ -388,6 +393,11 @@ public class WorkoutSessionManager {
                 errorManager.report(error)
             }
         }
+    }
+    
+    /// Awaits completion of any in-flight export triggered by `stopWorkout()` (for deterministic testing).
+    public func waitForPendingSave() async {
+        await saveTask?.value
     }
     
     public var currentWorkoutStep: WorkoutStep? {

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CoreBluetooth
 @testable import FitnessDeviceLab
 
 @MainActor
@@ -293,7 +294,7 @@ struct BluetoothAndFTMSTests {
     @Test func testRemoveSimulatedDeviceDisconnectsAndRemoves() {
         let settings = MockSettingsProvider()
         let errorManager = ErrorManager()
-        let manager = BluetoothManager(settings: settings, errorManager: errorManager)
+        let manager = BluetoothManager(settings: settings, errorManager: errorManager, driver: MockBluetoothDriver())
         
         manager.addSimulatedDevice(name: "Sim Bike")
         guard let sim = manager.peripherals.first as? SimulatedPeripheral else {
@@ -307,5 +308,240 @@ struct BluetoothAndFTMSTests {
         manager.removeSimulatedDevice(id: sim.id)
         #expect(sim.isConnected == false)
         #expect(!manager.peripherals.contains(where: { $0.id == sim.id }))
+    }
+    
+    // MARK: - FTMS Handshake, Retries & Control-Lost Recovery
+    
+    @Test func testFTMSPowerHandshakeSequenceFlushesPendingTargetPower() {
+        let handler = FTMSHandler(retryDelay: .milliseconds(5))
+        let transport = MockFTMSControlPointTransport()
+        
+        // Command before control acquired -> queues power and requests control (0x00)
+        handler.setTargetPower(250, peripheral: transport)
+        #expect(handler.pendingPower == 250)
+        #expect(transport.writtenPayloads == [Data([0x00])])
+        
+        // Trainer acknowledges Request Control (0x80, 0x00, 0x01) -> sends Start Machine (0x07)
+        handler.handleControlPointResponse(data: Data([0x80, 0x00, 0x01]), peripheral: transport)
+        #expect(handler.isControlRequested == true)
+        #expect(handler.isMachineStarted == false)
+        #expect(transport.writtenPayloads == [Data([0x00]), Data([0x07])])
+        
+        // Trainer acknowledges Start Machine (0x80, 0x07, 0x01) -> flushes pending 250W (0x05, 0xFA, 0x00)
+        handler.handleControlPointResponse(data: Data([0x80, 0x07, 0x01]), peripheral: transport)
+        #expect(handler.isMachineStarted == true)
+        #expect(handler.pendingPower == nil)
+        #expect(transport.writtenPayloads == [Data([0x00]), Data([0x07]), Data([0x05, 0xFA, 0x00])])
+        
+        // Subsequent commands go directly without re-handshaking
+        handler.setTargetPower(300, peripheral: transport)
+        #expect(transport.writtenPayloads.last == Data([0x05, 0x2C, 0x01]))
+    }
+    
+    @Test func testFTMSResistanceHandshakeAndControlNotPermittedReacquisition() {
+        let handler = FTMSHandler(retryDelay: .milliseconds(5))
+        let transport = MockFTMSControlPointTransport()
+        
+        handler.setResistanceLevel(50.0, peripheral: transport)
+        #expect(transport.writtenPayloads == [Data([0x00])])
+        
+        handler.handleControlPointResponse(data: Data([0x80, 0x00, 0x01]), peripheral: transport)
+        handler.handleControlPointResponse(data: Data([0x80, 0x07, 0x01]), peripheral: transport)
+        #expect(transport.writtenPayloads.last == Data([0x04, 0xF4, 0x01]))
+        
+        // Simulate Control Not Permitted (0x05) on Set Target Resistance (0x04)
+        handler.handleControlPointResponse(data: Data([0x80, 0x04, 0x05]), peripheral: transport)
+        #expect(handler.isControlRequested == false)
+        #expect(handler.isMachineStarted == false)
+        
+        // Next command must re-request control
+        transport.clearWrites()
+        handler.setTargetPower(200, peripheral: transport)
+        #expect(transport.writtenPayloads == [Data([0x00])])
+        #expect(handler.pendingPower == 200)
+    }
+    
+    @Test func testFTMSOperationFailedResetsAndRetriesUpToMaxLimit() async {
+        let handler = FTMSHandler(retryDelay: .milliseconds(5))
+        let transport = MockFTMSControlPointTransport()
+        
+        // 3 failures -> each sends Reset (0x01) and schedules Request Control (0x00) retry
+        for attempt in 1...3 {
+            transport.clearWrites()
+            handler.handleControlPointResponse(data: Data([0x80, 0x00, 0x04]), peripheral: transport)
+            #expect(handler.controlRetryCount == attempt)
+            #expect(transport.writtenPayloads == [Data([0x01])])
+            await handler.waitForRetry()
+            #expect(transport.writtenPayloads == [Data([0x01]), Data([0x00])])
+        }
+        
+        // 4th failure must NOT retry beyond maxControlRetries
+        transport.clearWrites()
+        handler.handleControlPointResponse(data: Data([0x80, 0x00, 0x04]), peripheral: transport)
+        await handler.waitForRetry()
+        #expect(handler.controlRetryCount == 3)
+        #expect(transport.writtenPayloads.isEmpty)
+    }
+    
+    @Test func testFTMSDropsCommandsWhenNoControlPointCharacteristic() {
+        let handler = FTMSHandler()
+        let transport = MockFTMSControlPointTransport()
+        transport.hasControlPoint = false
+        
+        handler.setTargetPower(250, peripheral: transport)
+        handler.setResistanceLevel(40.0, peripheral: transport)
+        #expect(transport.writtenPayloads.isEmpty)
+        #expect(handler.pendingPower == nil)
+        #expect(handler.pendingResistance == nil)
+    }
+    
+    // MARK: - BluetoothManager Driver Integration & Error Reporting
+    
+    @Test func testBluetoothManagerReportsPowerAndAuthStateErrorsAndDelegatesActions() {
+        let settings = MockSettingsProvider()
+        let errorManager = ErrorManager()
+        let driver = MockBluetoothDriver(state: .unknown)
+        let manager = BluetoothManager(settings: settings, errorManager: errorManager, driver: driver)
+        
+        // Transition to poweredOff reports error
+        driver.simulateStateChange(.poweredOff)
+        #expect(manager.state == .poweredOff)
+        if case .bluetooth(.poweredOff) = errorManager.currentError {
+            // expected
+        } else {
+            Issue.record("Expected bluetooth.poweredOff error")
+        }
+        
+        // Transition to unauthorized reports error
+        driver.simulateStateChange(.unauthorized)
+        if case .bluetooth(.unauthorized) = errorManager.currentError {
+            // expected
+        } else {
+            Issue.record("Expected bluetooth.unauthorized error")
+        }
+        
+        // Driver error callback forwards to ErrorManager
+        driver.simulateError(.unexpectedDisconnect("KICKR"))
+        if case .bluetooth(.unexpectedDisconnect(let name)) = errorManager.currentError {
+            #expect(name == "KICKR")
+        } else {
+            Issue.record("Expected unexpectedDisconnect error")
+        }
+        
+        // Scanning and real vs simulated peripheral routing
+        manager.startScanning()
+        #expect(driver.startScanningCallCount == 1)
+        #expect(manager.isScanning == true)
+        
+        manager.stopScanning()
+        #expect(driver.stopScanningCallCount == 1)
+        #expect(manager.isScanning == false)
+        
+        let realDevice = MockTrainer(name: "Real Trainer")
+        driver.peripherals = [realDevice]
+        driver.onUpdate?()
+        manager.addSimulatedDevice(name: "Sim Bike")
+        #expect(manager.peripherals.count == 2)
+        
+        manager.connect(peripheral: realDevice)
+        manager.disconnect(peripheral: realDevice)
+        #expect(driver.connectedPeripheralIDs == [realDevice.id])
+        #expect(driver.disconnectedPeripheralIDs == [realDevice.id])
+    }
+    
+    // MARK: - Additional SensorDataParser Flag Layouts
+    
+    @Test func testSensorDataParserAdditionalFlagCombinations() {
+        // Empty / too-short payloads never crash
+        #expect(SensorDataParser.parseHeartRate(data: Data()).hr == nil)
+        #expect(SensorDataParser.parseCyclingPower(data: Data([0x00, 0x00]), lastCrankRevs: nil, lastCrankTime: nil).power == nil)
+        #expect(SensorDataParser.parseIndoorBikeData(data: Data([0x00])).power == nil)
+        #expect(SensorDataParser.parseCSC(data: Data(), lastCrankRevs: nil, lastCrankTime: nil).cadence == nil)
+        
+        // Heart Rate with 8-bit HR + Energy Expended (0x08) + RR Intervals (0x10)
+        // Flags = 0x18, HR = 142 (0x8E), Energy = 2 bytes, RR = 1024 (1.0s)
+        let hrEnergyRR = Data([0x18, 0x8E, 0x34, 0x12, 0x00, 0x04])
+        let hrResult = SensorDataParser.parseHeartRate(data: hrEnergyRR)
+        #expect(hrResult.hr == 142)
+        #expect(hrResult.rrIntervals.count == 1)
+        #expect(abs((hrResult.rrIntervals.first ?? 0) - 1.0) < 0.001)
+        
+        // Cycling Power with Pedal Power Balance (0x0001) + Accumulated Torque (0x0004) + Wheel Rev (0x0010) + Crank (0x0020)
+        // Flags = 0x0035, Power = 220W (0x00DC), Balance = 102 (51.0%), Torque (2B), Wheel (6B), Crank Revs = 2, Time = 1024
+        let fullCPS = Data([
+            0x35, 0x00,
+            0xDC, 0x00,
+            102,
+            0x00, 0x00,
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+            0x02, 0x00, 0x00, 0x04
+        ])
+        let cpsResult = SensorDataParser.parseCyclingPower(data: fullCPS, lastCrankRevs: 1, lastCrankTime: 0)
+        #expect(cpsResult.power == 220)
+        #expect(cpsResult.balance == 51.0)
+        #expect(cpsResult.cadence == 60)
+        
+        // CSC with Wheel Rev (0x01) + Crank Rev (0x02) -> Flags 0x03
+        let cscWithWheel = Data([
+            0x03,
+            0x10, 0x00, 0x00, 0x00, 0x00, 0x04, // 6 bytes wheel data
+            0x02, 0x00, 0x00, 0x04              // Crank revs = 2, time = 1024
+        ])
+        let cscResult = SensorDataParser.parseCSC(data: cscWithWheel, lastCrankRevs: 1, lastCrankTime: 0)
+        #expect(cscResult.cadence == 60)
+        
+        // Indoor Bike Data with Speed (bit 0 = 0), Avg Speed (0x02), Inst Cad (0x04), Avg Cad (0x08),
+        // Total Dist (0x10, 3B), Resistance (0x20), Inst Power (0x40) -> Flags = 0x007E
+        let fullIBD = Data([
+            0x7E, 0x00,
+            0x00, 0x00,       // Inst Speed
+            0x00, 0x00,       // Avg Speed
+            0xAA, 0x00,       // Inst Cadence = 170 / 2 = 85 rpm
+            0x00, 0x00,       // Avg Cadence
+            0x01, 0x02, 0x03, // Total Distance (UInt24)
+            0x28, 0x00,       // Resistance
+            0x18, 0x01        // Inst Power = 280W
+        ])
+        let ibdResult = SensorDataParser.parseIndoorBikeData(data: fullIBD)
+        #expect(ibdResult.cadence == 85)
+        #expect(ibdResult.power == 280)
+    }
+    
+    // MARK: - SimulatedPeripheral Deterministic Physics
+    
+    @Test func testSimulatedPeripheralDeterministicERGAndResistanceSteps() {
+        let clock = TestClock()
+        let settings = MockSettingsProvider()
+        settings.userFTP = 250
+        settings.maxHR = 190
+        
+        let sim = SimulatedPeripheral(name: "Det Sim", settings: settings, autoStart: false, deterministic: true, now: clock.now)
+        
+        // Disconnected zeroes power and cadence
+        sim.isConnected = false
+        sim.stepSimulation()
+        #expect(sim.cyclingPower == 0)
+        #expect(sim.cadence == 0)
+        
+        // Connect in ERG mode @ 250W
+        sim.isConnected = true
+        sim.setTargetPower(250)
+        for _ in 0..<25 {
+            clock.advance(by: 1.0)
+            sim.stepSimulation()
+        }
+        #expect((sim.cyclingPower ?? 0) >= 245 && (sim.cyclingPower ?? 0) <= 255)
+        #expect((sim.cadence ?? 0) >= 88 && (sim.cadence ?? 0) <= 92)
+        #expect((sim.heartRate ?? 0) > 60)
+        #expect(sim.powerBalance == 50.0)
+        #expect(sim.latestRRIntervals.count == 1)
+        
+        // Switch to Resistance mode (80%)
+        sim.setResistanceLevel(80.0)
+        for _ in 0..<20 {
+            clock.advance(by: 1.0)
+            sim.stepSimulation()
+        }
+        #expect((sim.cyclingPower ?? 0) > 180)
     }
 }

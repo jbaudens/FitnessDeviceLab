@@ -45,6 +45,7 @@ struct DualPowerComparisonView: View {
             .toolbar {
                 ToolbarItem(placement: .adaptiveTrailing) {
                     Button("Done") { dismiss() }
+                        .accessibilityIdentifier("dual_comparison_done_button")
                 }
             }
             .onAppear {

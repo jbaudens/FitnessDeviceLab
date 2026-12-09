@@ -22,6 +22,9 @@ struct StepPalette: View {
                         .onTapGesture {
                             viewModel.addStep(template.toWorkoutStep())
                         }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("palette_item_\(template.type.rawValue.lowercased())")
                         .draggable(TransferableWorkoutStep(step: template.toWorkoutStep()))
                 }
             }
