@@ -139,17 +139,22 @@ struct AdaptiveWorkoutDashboard: View {
             }
             .onHover { dashboardHovering = $0 }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 ForEach(0..<totalPages, id: \.self) { index in
-                    Circle()
-                        .fill(index == dashboardSelection ? Color.primary : Color.secondary.opacity(0.3))
-                        .frame(width: 6, height: 6)
-                        .onTapGesture {
-                            withAnimation { dashboardSelection = index }
-                        }
+                    Button {
+                        withAnimation { dashboardSelection = index }
+                    } label: {
+                        Circle()
+                            .fill(index == dashboardSelection ? Color.primary : Color.secondary.opacity(0.35))
+                            .frame(width: 8, height: 8)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dashboard Page \(index + 1) of \(totalPages)")
                 }
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, 6)
         }
     }
     #endif
@@ -217,10 +222,10 @@ struct AdaptiveWorkoutDashboard: View {
     @ViewBuilder
     private func comparisonBadge(label: String, value: String, percent: String, color: Color) -> some View {
         HStack(spacing: 8) {
-            Text(label).font(.system(size: 8, weight: .black)).foregroundColor(.secondary)
+            Text(label).font(.caption2.weight(.black)).foregroundColor(.secondary)
             HStack(alignment: .lastTextBaseline, spacing: 4) {
-                Text(value).font(.system(size: 16, weight: .bold, design: .monospaced))
-                Text(percent).font(.system(size: 10, weight: .medium, design: .monospaced)).foregroundColor(.secondary)
+                Text(value).font(.system(.callout, design: .monospaced).weight(.bold))
+                Text(percent).font(.caption2.weight(.medium)).foregroundColor(.secondary)
             }
             .padding(.horizontal, 10).padding(.vertical, 4)
             .background(color.opacity(0.1)).cornerRadius(8)
@@ -273,9 +278,9 @@ struct SensorSetStackedSectionView: View {
                 
                 // Primary Quick-Glance Data
                 HStack(spacing: 24) {
-                    QuickMetricView(label: "PWR", value: "\(recorder.powerSource?.cyclingPower ?? 0)", unit: "W", color: .yellow)
-                    QuickMetricView(label: "HR", value: "\(recorder.hrSource?.heartRate ?? 0)", unit: "BPM", color: .red)
-                    QuickMetricView(label: "CAD", value: "\(recorder.cadenceSource?.cadence ?? 0)", unit: "RPM", color: .blue)
+                    QuickMetricView(label: "PWR", value: recorder.powerSource?.cyclingPower.map(String.init) ?? "--", unit: "W", color: .powerAccent)
+                    QuickMetricView(label: "HR", value: recorder.hrSource?.heartRate.map(String.init) ?? "--", unit: "BPM", color: .red)
+                    QuickMetricView(label: "CAD", value: recorder.cadenceSource?.cadence.map(String.init) ?? "--", unit: "RPM", color: .blue)
                 }
             }
             .padding(.horizontal)
@@ -315,15 +320,29 @@ struct SensorSetSectionView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(title, systemImage: title == "SET A" ? "1.circle.fill" : "2.circle.fill")
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(title, systemImage: title == "SET A" ? "1.circle.fill" : "2.circle.fill")
+                        .font(.caption.weight(.black))
+                        .foregroundColor(color)
+                    Text(deviceNames)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
                 Spacer()
-                Text(deviceNames)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                HStack(spacing: 14) {
+                    if recorder.powerSource != nil {
+                        QuickMetricView(label: "PWR", value: recorder.powerSource?.cyclingPower.map(String.init) ?? "--", unit: "W", color: .powerAccent)
+                    }
+                    if recorder.hrSource != nil {
+                        QuickMetricView(label: "HR", value: recorder.hrSource?.heartRate.map(String.init) ?? "--", unit: "BPM", color: .red)
+                    }
+                    if recorder.cadenceSource != nil {
+                        QuickMetricView(label: "CAD", value: recorder.cadenceSource?.cadence.map(String.init) ?? "--", unit: "RPM", color: .blue)
+                    }
+                }
             }
-            .font(.caption)
-            .fontWeight(.black)
-            .foregroundColor(color)
             .padding(.horizontal)
             
             SwipeableGraphContainer(
@@ -354,12 +373,17 @@ struct QuickMetricView: View {
     
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            Text(label).font(.system(size: 8, weight: .black)).foregroundColor(.secondary)
+            Text(label).font(.caption2.weight(.black)).foregroundColor(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value).font(.system(size: 20, weight: .bold, design: .rounded))
-                Text(unit).font(.system(size: 8, weight: .black)).foregroundColor(.secondary)
+                Text(value)
+                    .font(.system(.title3, design: .rounded).weight(.bold))
+                    .monospacedDigit()
+                Text(unit).font(.caption2.weight(.bold)).foregroundColor(.secondary)
             }
             .foregroundColor(color)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(value) \(unit)")
     }
 }

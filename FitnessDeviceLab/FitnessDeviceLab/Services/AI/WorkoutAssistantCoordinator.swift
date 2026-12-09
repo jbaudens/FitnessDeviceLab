@@ -68,8 +68,9 @@ public final class WorkoutAssistantCoordinator {
             let response = try await provider.sendMessage(history: history, tools: WorkoutToolRegistry.tools)
             messages.append(response)
             
-            // 4. Handle tool execution
-            if let toolCalls = response.toolCalls {
+            // 4. Handle tool execution (record one undo checkpoint so the user can revert AI edits in 1 tap)
+            if let toolCalls = response.toolCalls, !toolCalls.isEmpty {
+                viewModel?.recordUndoSnapshot()
                 for call in toolCalls {
                     try await executeToolCall(call)
                 }
@@ -148,22 +149,29 @@ public final class WorkoutAssistantCoordinator {
         print("Assistant executing tool: \(call.functionName) with args: \(call.arguments.mapValues { $0.value })")
         let args = call.arguments.mapValues { $0.value }
         
+        var actionSummary = "Action executed"
+        
         switch call.functionName {
         case "reset_workout":
             if let name = args["name"] as? String { viewModel.name = name }
             if let desc = args["description"] as? String { viewModel.description = desc }
             if let stepsData = args["steps"] as? [[String: Any]] {
-                viewModel.steps = stepsData.compactMap { parseStep($0) }
+                let parsed = stepsData.compactMap { parseStep($0) }
+                viewModel.steps = parsed
+                actionSummary = "Created workout with \(parsed.count) \(parsed.count == 1 ? "step" : "steps")"
             } else {
                 print("Error: reset_workout missing steps or wrong format")
+                actionSummary = "Could not parse workout steps"
             }
             
         case "add_steps":
             if let stepsData = args["steps"] as? [[String: Any]] {
                 let newSteps = stepsData.compactMap { parseStep($0) }
                 viewModel.steps.append(contentsOf: newSteps)
+                actionSummary = "Added \(newSteps.count) \(newSteps.count == 1 ? "step" : "steps")"
             } else {
                 print("Error: add_steps missing steps or wrong format")
+                actionSummary = "Could not parse steps to add"
             }
             
         case "update_steps":
@@ -171,6 +179,7 @@ public final class WorkoutAssistantCoordinator {
             let indices = rawIndices.compactMap { asInt($0) }
             
             if let changes = args["changes"] as? [String: Any], !indices.isEmpty {
+                var updatedCount = 0
                 for index in indices {
                     guard index >= 0 && index < viewModel.steps.count else { continue }
                     var step = viewModel.steps[index]
@@ -210,9 +219,12 @@ public final class WorkoutAssistantCoordinator {
                         step.type = type
                     }
                     viewModel.steps[index] = step
+                    updatedCount += 1
                 }
+                actionSummary = "Updated \(updatedCount) \(updatedCount == 1 ? "step" : "steps")"
             } else {
                 print("Error: update_steps invalid indices or changes. Indices: \(indices)")
+                actionSummary = "No steps matched update criteria"
             }
             
         case "remove_steps":
@@ -224,8 +236,10 @@ public final class WorkoutAssistantCoordinator {
                 for index in uniqueSortedIndices {
                     viewModel.steps.remove(at: index)
                 }
+                actionSummary = "Removed \(uniqueSortedIndices.count) \(uniqueSortedIndices.count == 1 ? "step" : "steps")"
             } else {
                 print("Error: remove_steps missing indices")
+                actionSummary = "No steps removed"
             }
             
         case "duplicate_block":
@@ -234,6 +248,7 @@ public final class WorkoutAssistantCoordinator {
                let repeats = asInt(args["repeats"]) {
                 guard start >= 0, end < viewModel.steps.count, start <= end, repeats > 0 else { 
                     print("Error: duplicate_block invalid range or repeats: \(start)-\(end), repeats: \(repeats) (count: \(viewModel.steps.count))")
+                    actionSummary = "Skipped invalid block duplication"
                     break
                 }
                 let cappedRepeats = min(repeats, 50)
@@ -251,20 +266,24 @@ public final class WorkoutAssistantCoordinator {
                     }
                     viewModel.steps.append(contentsOf: copies)
                 }
+                actionSummary = "Duplicated \(block.count)-step block ×\(cappedRepeats)"
             } else {
                 print("Error: duplicate_block missing start/end/repeats")
+                actionSummary = "Skipped invalid block duplication"
             }
             
         case "set_metadata":
             if let name = args["name"] as? String { viewModel.name = name }
             if let desc = args["description"] as? String { viewModel.description = desc }
+            actionSummary = "Updated workout details"
             
         default:
             print("Unknown tool call: \(call.functionName)")
+            actionSummary = "Ignored unknown action"
         }
         
-        // Add a "tool execution" message to the history for the UI to show feedback
-        messages.append(AIChatMessage(role: .tool, content: "OK"))
+        // Add a descriptive "tool execution" message to the history for the UI to show clear feedback
+        messages.append(AIChatMessage(role: .tool, content: actionSummary))
     }
     
     private func asInt(_ value: Any?) -> Int? {

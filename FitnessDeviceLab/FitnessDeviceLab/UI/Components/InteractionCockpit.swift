@@ -14,25 +14,23 @@ struct InteractionCockpit: View {
                     // 1. Mode Selection
                     modePicker
                     
-                    Divider().frame(height: 32)
+                    Divider().frame(height: 36)
                     
                     // 2. Incremental Adjustments
                     adjustmentGroup
                     
                     Spacer()
                     
-                    Divider().frame(height: 32)
+                    Divider().frame(height: 36)
                     
                     // 3. Primary Session Controls
                     sessionControls
                 }
             } else {
                 VStack(spacing: 10) {
-                    HStack(spacing: 12) {
-                        modePicker
-                        Spacer(minLength: 4)
-                        adjustmentGroup
-                    }
+                    modePicker
+                    
+                    adjustmentGroup
                     
                     Divider()
                     
@@ -40,8 +38,8 @@ struct InteractionCockpit: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 16)
                 .fill(Color.secondary.opacity(0.1))
@@ -61,72 +59,105 @@ struct InteractionCockpit: View {
     @ViewBuilder
     private var modePicker: some View {
         if workoutManager.selectedWorkout == nil {
-            Picker("Mode", selection: $workoutManager.freeRideControlMode) {
+            Picker("Control Mode", selection: $workoutManager.freeRideControlMode) {
                 ForEach(FreeRideControlMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+                    Text(isRegular ? mode.rawValue : mode.shortLabel).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 180)
+            .frame(maxWidth: isRegular ? 260 : .infinity)
             .labelsHidden()
+            .accessibilityLabel("Trainer Control Mode")
         } else {
-            Picker("Mode", selection: $workoutManager.ergModeEnabled) {
+            Picker("Trainer Mode", selection: $workoutManager.ergModeEnabled) {
                 Text("RES").tag(false)
                 Text("ERG").tag(true)
             }
             .pickerStyle(.segmented)
             .disabled(!workoutManager.canEnableErgMode)
-            .frame(width: 120)
+            .frame(maxWidth: isRegular ? 140 : 180)
             .labelsHidden()
+            .accessibilityLabel("Trainer Mode")
         }
     }
     
     @ViewBuilder
     private var adjustmentGroup: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             let coarseAmount = (workoutManager.selectedWorkout == nil && workoutManager.freeRideControlMode == .power) ? 10 : 5
             
             // Coarse Down
-            Button(action: { workoutManager.adjustManualTarget(amount: -coarseAmount) }) {
-                Image(systemName: "minus.square.fill")
-                    .font(.title3)
-                    .foregroundColor(.secondary.opacity(0.7))
+            cockpitStepButton(
+                systemImage: "minus.square.fill",
+                accessibilityLabel: "Decrease \(currentLabelString.lowercased()) by \(coarseAmount)",
+                foreground: .secondary
+            ) {
+                workoutManager.adjustManualTarget(amount: -coarseAmount)
+                WorkoutFeedback.adjustment()
             }
-            .buttonStyle(.plain)
             
             // Fine Down
-            Button(action: { workoutManager.adjustManualTarget(amount: -1) }) {
-                Image(systemName: "minus.circle.fill")
-                    .font(.title2)
+            cockpitStepButton(
+                systemImage: "minus.circle.fill",
+                accessibilityLabel: "Decrease \(currentLabelString.lowercased()) by 1",
+                foreground: .blue
+            ) {
+                workoutManager.adjustManualTarget(amount: -1)
+                WorkoutFeedback.adjustment()
             }
-            .buttonStyle(.plain)
             
             // Value
             VStack(spacing: 0) {
                 Text(currentValueString)
-                    .font(.system(size: 20, weight: .bold, design: .monospaced))
+                    .font(.system(.title3, design: .monospaced).weight(.bold))
                     .foregroundColor(.primary)
                 Text(currentLabelString)
-                    .font(.system(size: 8, weight: .black))
+                    .font(.caption2.weight(.bold))
                     .foregroundColor(.secondary)
             }
-            .frame(minWidth: 60)
+            .frame(minWidth: 68)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(currentLabelString) \(currentValueString)")
             
             // Fine Up
-            Button(action: { workoutManager.adjustManualTarget(amount: 1) }) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.title2)
+            cockpitStepButton(
+                systemImage: "plus.circle.fill",
+                accessibilityLabel: "Increase \(currentLabelString.lowercased()) by 1",
+                foreground: .blue
+            ) {
+                workoutManager.adjustManualTarget(amount: 1)
+                WorkoutFeedback.adjustment()
             }
-            .buttonStyle(.plain)
             
             // Coarse Up
-            Button(action: { workoutManager.adjustManualTarget(amount: coarseAmount) }) {
-                Image(systemName: "plus.square.fill")
-                    .font(.title3)
-                    .foregroundColor(.secondary.opacity(0.7))
+            cockpitStepButton(
+                systemImage: "plus.square.fill",
+                accessibilityLabel: "Increase \(currentLabelString.lowercased()) by \(coarseAmount)",
+                foreground: .secondary
+            ) {
+                workoutManager.adjustManualTarget(amount: coarseAmount)
+                WorkoutFeedback.adjustment()
             }
-            .buttonStyle(.plain)
         }
+    }
+    
+    private func cockpitStepButton(
+        systemImage: String,
+        accessibilityLabel: String,
+        foreground: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.title2)
+                .foregroundColor(foreground)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(foreground.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
     
     @ViewBuilder
@@ -137,75 +168,95 @@ struct InteractionCockpit: View {
                 Button(action: {
                     workoutManager.cancelSession()
                 }) {
-                    circularControl(icon: "xmark", color: .gray)
+                    circularControl(icon: "xmark", color: .gray, size: 44)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Cancel Session")
                 .accessibilityIdentifier("cockpit_cancel_button")
                 
-                // Start
+                Spacer(minLength: 8)
+                
+                // Start Recording
                 Button(action: {
                     workoutManager.startRecording()
+                    WorkoutFeedback.pauseToggle()
                 }) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Image(systemName: "play.fill")
-                        Text("START").font(.system(size: 12, weight: .black))
+                        Text("START RECORDING")
+                            .font(.subheadline.weight(.black))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 20)
+                    .frame(minHeight: 44)
                     .background(Color.green)
                     .foregroundColor(.white)
-                    .cornerRadius(20)
+                    .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Start Recording")
                 .accessibilityIdentifier("cockpit_start_recording_button")
             } else {
                 // Lap
                 Button(action: { workoutManager.manualLap() }) {
-                    circularControl(icon: "circle.circle.fill", color: .blue)
+                    circularControl(icon: "flag.fill", color: .blue, size: 44)
                 }
                 .disabled(workoutManager.isPaused)
+                .opacity(workoutManager.isPaused ? 0.45 : 1.0)
                 .buttonStyle(.plain)
+                .accessibilityLabel("Mark Lap")
+                .accessibilityHint("Starts a new lap interval")
                 .accessibilityIdentifier("cockpit_lap_button")
                 
-                // Pause/Resume
+                // Pause/Resume (largest primary control)
                 Button(action: {
                     if workoutManager.isPaused {
                         workoutManager.resumeWorkout()
                     } else {
                         workoutManager.pauseWorkout()
                     }
+                    WorkoutFeedback.pauseToggle()
                 }) {
                     circularControl(
                         icon: workoutManager.isPaused ? "play.fill" : "pause.fill",
                         color: .orange,
-                        size: 44
+                        size: 52
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(workoutManager.isPaused ? "Resume Workout" : "Pause Workout")
                 .accessibilityIdentifier("cockpit_pause_resume_button")
                 
-                // Stop
+                if !isRegular {
+                    Spacer(minLength: 12)
+                } else {
+                    Divider().frame(height: 30)
+                }
+                
+                // Stop (deliberately separated from Pause to prevent accidental taps)
                 Button(action: { onStop?() }) {
-                    circularControl(icon: "stop.fill", color: .red)
+                    circularControl(icon: "stop.fill", color: .red, size: 44)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Stop Workout")
+                .accessibilityHint("Ends the session and opens the save summary")
                 .accessibilityIdentifier("cockpit_stop_button")
             }
         }
     }
     
-    private func circularControl(icon: String, color: Color, size: CGFloat = 36) -> some View {
+    private func circularControl(icon: String, color: Color, size: CGFloat = 44) -> some View {
         Image(systemName: icon)
-            .font(.system(size: size * 0.5, weight: .bold))
+            .font(.system(size: size * 0.45, weight: .bold))
             .foregroundColor(.white)
             .frame(width: size, height: size)
             .background(color.gradient)
             .clipShape(Circle())
             .shadow(radius: 2)
+            .contentShape(Circle())
     }
     
     private var currentValueString: String {
-        if let _ = workoutManager.selectedWorkout {
+        if workoutManager.selectedWorkout != nil {
             return workoutManager.ergModeEnabled ? "\(Int(round(workoutManager.workoutDifficultyScale * 100)))%" : "\(Int(workoutManager.resistanceLevel))%"
         }
         switch workoutManager.freeRideControlMode {
@@ -216,7 +267,7 @@ struct InteractionCockpit: View {
     }
     
     private var currentLabelString: String {
-        if let _ = workoutManager.selectedWorkout {
+        if workoutManager.selectedWorkout != nil {
             return workoutManager.ergModeEnabled ? "INTENSITY" : "LEVEL"
         }
         switch workoutManager.freeRideControlMode {

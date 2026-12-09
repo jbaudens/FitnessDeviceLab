@@ -9,9 +9,10 @@ struct FilterBadge: View {
     var body: some View {
         Button(action: action) {
             Text(name)
-                .font(.system(size: 12, weight: .bold))
+                .font(.caption.weight(.bold))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
+                .frame(minHeight: 36)
                 .background(isSelected ? color : color.opacity(0.1))
                 .foregroundColor(isSelected ? .white : color)
                 .cornerRadius(20)
@@ -21,6 +22,7 @@ struct FilterBadge: View {
                 )
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 

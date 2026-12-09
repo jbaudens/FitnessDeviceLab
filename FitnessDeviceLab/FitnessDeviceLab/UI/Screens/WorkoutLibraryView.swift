@@ -45,7 +45,7 @@ struct WorkoutLibraryView: View {
                         }
                         .accessibilityIdentifier("metric_filter_all")
                         
-                        FilterBadge(name: "Power Only", color: .yellow, isSelected: vm.selectedMetricFilter == .power) {
+                        FilterBadge(name: "Power Only", color: .powerAccent, isSelected: vm.selectedMetricFilter == .power) {
                             vm.selectedMetricFilter = .power
                         }
                         .accessibilityIdentifier("metric_filter_power")

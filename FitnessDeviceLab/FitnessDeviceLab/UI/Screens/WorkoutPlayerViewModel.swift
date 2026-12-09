@@ -23,12 +23,31 @@ public class WorkoutPlayerViewModel {
     private var lastDownsampleTime: Date = .distantPast
     private let downsampleThreshold: TimeInterval = 1.0
     private let targetPointCount = 500
+    private let defaults: UserDefaults
+    private var suppressAutoAssign = false
     private let now: () -> Date
+    
+    private enum SensorStorageKey {
+        static let hrA = "com.fitnessdevicelab.sensor.hrA"
+        static let powerA = "com.fitnessdevicelab.sensor.powerA"
+        static let cadenceA = "com.fitnessdevicelab.sensor.cadenceA"
+        static let hrB = "com.fitnessdevicelab.sensor.hrB"
+        static let powerB = "com.fitnessdevicelab.sensor.powerB"
+        static let cadenceB = "com.fitnessdevicelab.sensor.cadenceB"
+        static let control = "com.fitnessdevicelab.sensor.control"
+    }
 
-    public init(workoutManager: WorkoutSessionManager, bluetoothManager: BluetoothManager, settings: SettingsProvider, now: @escaping () -> Date = Date.init) {
+    public init(
+        workoutManager: WorkoutSessionManager,
+        bluetoothManager: BluetoothManager,
+        settings: SettingsProvider,
+        defaults: UserDefaults = .standard,
+        now: @escaping () -> Date = Date.init
+    ) {
         self.workoutManager = workoutManager
         self.bluetoothManager = bluetoothManager
         self.settings = settings
+        self.defaults = defaults
         self.now = now
         self.recorderA = workoutManager.recorderA
         self.recorderB = workoutManager.recorderB
@@ -197,16 +216,88 @@ public class WorkoutPlayerViewModel {
         (workoutManager.isLoaded || workoutManager.isRecording) && !isSummaryState
     }
     
+    /// True when at least one sensor (HR, Power, or Cadence) is assigned to either recorder.
+    public var hasAnyAssignedSensor: Bool {
+        recorderA.hasAnySensor || recorderB.hasAnySensor
+    }
+    
+    // MARK: - Remembered Sensor Persistence & Smart Auto-Assignment
+    
+    /// Persists current sensor-to-role assignments so riders don't have to reconfigure on every launch.
+    public func persistSensorSelections() {
+        saveUUID(recorderA.hrSource?.id, forKey: SensorStorageKey.hrA)
+        saveUUID(recorderA.powerSource?.id, forKey: SensorStorageKey.powerA)
+        saveUUID(recorderA.cadenceSource?.id, forKey: SensorStorageKey.cadenceA)
+        saveUUID(recorderB.hrSource?.id, forKey: SensorStorageKey.hrB)
+        saveUUID(recorderB.powerSource?.id, forKey: SensorStorageKey.powerB)
+        saveUUID(recorderB.cadenceSource?.id, forKey: SensorStorageKey.cadenceB)
+        saveUUID(controlSource?.id, forKey: SensorStorageKey.control)
+    }
+    
+    /// Restores remembered sensor assignments when matching peripherals connect, and auto-assigns
+    /// unambiguous single sensors for Recorder A and Control Source.
+    public func applyRememberedAndAutoAssignSensors() {
+        guard !suppressAutoAssign else { return }
+        
+        // 1. Restore previously remembered roles if matching devices are currently connected
+        if recorderA.hrSource == nil, let id = loadUUID(forKey: SensorStorageKey.hrA) {
+            recorderA.hrSource = availableHRSensors.first(where: { $0.id == id })
+        }
+        if recorderA.powerSource == nil, let id = loadUUID(forKey: SensorStorageKey.powerA) {
+            recorderA.powerSource = availablePowerSensors.first(where: { $0.id == id })
+        }
+        if recorderA.cadenceSource == nil, let id = loadUUID(forKey: SensorStorageKey.cadenceA) {
+            recorderA.cadenceSource = availableCadenceSensors.first(where: { $0.id == id })
+        }
+        if recorderB.hrSource == nil, let id = loadUUID(forKey: SensorStorageKey.hrB) {
+            recorderB.hrSource = availableHRSensors.first(where: { $0.id == id })
+        }
+        if recorderB.powerSource == nil, let id = loadUUID(forKey: SensorStorageKey.powerB) {
+            recorderB.powerSource = availablePowerSensors.first(where: { $0.id == id })
+        }
+        if recorderB.cadenceSource == nil, let id = loadUUID(forKey: SensorStorageKey.cadenceB) {
+            recorderB.cadenceSource = availableCadenceSensors.first(where: { $0.id == id })
+        }
+        if controlSource == nil, let id = loadUUID(forKey: SensorStorageKey.control) {
+            controlSource = availableTrainers.first(where: { $0.id == id })
+        }
+        
+        // 2. Smart auto-assignment for unambiguous single connected devices (Primary Set A + Control)
+        if recorderA.hrSource == nil && availableHRSensors.count == 1 {
+            recorderA.hrSource = availableHRSensors.first
+        }
+        if recorderA.powerSource == nil && availablePowerSensors.count == 1 {
+            recorderA.powerSource = availablePowerSensors.first
+        }
+        if recorderA.cadenceSource == nil && availableCadenceSensors.count == 1 {
+            recorderA.cadenceSource = availableCadenceSensors.first
+        }
+        if controlSource == nil && availableTrainers.count == 1 {
+            controlSource = availableTrainers.first
+        }
+    }
+    
+    private func saveUUID(_ id: UUID?, forKey key: String) {
+        if let id {
+            defaults.set(id.uuidString, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+    
+    private func loadUUID(forKey key: String) -> UUID? {
+        defaults.string(forKey: key).flatMap(UUID.init(uuidString:))
+    }
+    
     // MARK: - Actions
     
     public func loadWorkout() {
+        persistSensorSelections()
         workoutManager.startWorkout(recA: recorderA, recB: recorderB, control: controlSource)
     }
     
-    public func discardSession() {
-        for url in workoutManager.exportedFiles {
-            try? FileManager.default.removeItem(at: url)
-        }
+    /// Leaves the Session Summary screen while preserving exported `.fit` and `.tcx` files on disk.
+    public func completeSummary() {
         workoutManager.exportedFiles = []
         recorderA.prepare()
         recorderB.prepare()
@@ -215,7 +306,16 @@ public class WorkoutPlayerViewModel {
         lastDownsampleTime = .distantPast
     }
     
+    /// Permanently deletes exported files from disk and returns to setup.
+    public func discardSession() {
+        for url in workoutManager.exportedFiles {
+            try? FileManager.default.removeItem(at: url)
+        }
+        completeSummary()
+    }
+    
     public func clearAllSelections() {
+        suppressAutoAssign = true
         recorderA.hrSource = nil
         recorderA.powerSource = nil
         recorderA.cadenceSource = nil
@@ -226,6 +326,12 @@ public class WorkoutPlayerViewModel {
         
         controlSource = nil
         workoutManager.selectedWorkout = nil
+        persistSensorSelections()
+    }
+    
+    /// Re-enables smart auto-assignment (for example when new sensors connect).
+    public func allowAutoAssignAgain() {
+        suppressAutoAssign = false
     }
     
     public func formatDuration(_ interval: TimeInterval) -> String {

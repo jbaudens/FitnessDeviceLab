@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @State private var viewModel: SettingsViewModel
     @State private var showingResetConfirmation = false
+    @FocusState private var isNumericFieldFocused: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     
     init(settings: SettingsManager) {
@@ -19,6 +20,7 @@ struct SettingsView: View {
                     ScrollView {
                         VStack(spacing: 24) {
                             profileSection(vm: viewModel)
+                            preferencesSection(vm: viewModel)
                             environmentSection(vm: viewModel)
                             aiAssistantSection(vm: viewModel)
                             
@@ -58,6 +60,12 @@ struct SettingsView: View {
                         if viewModel.settings.userWeight > 0 {
                             Text("Current Power-to-Weight Ratio: \(String(format: "%.2f", viewModel.settings.userFTP / viewModel.settings.userWeight)) W/kg")
                         }
+                    }
+                    
+                    Section {
+                        preferencesRows(vm: viewModel)
+                    } header: {
+                        Text("Workout Preferences")
                     }
                     
                     Section {
@@ -103,6 +111,17 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        #if os(iOS)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    isNumericFieldFocused = false
+                }
+                .fontWeight(.semibold)
+            }
+        }
+        #endif
         .confirmationDialog("Reset All Settings?", isPresented: $showingResetConfirmation, titleVisibility: .visible) {
             Button("Reset to Defaults", role: .destructive) {
                 viewModel.resetToDefaults()
@@ -141,6 +160,63 @@ struct SettingsView: View {
     }
     
     @ViewBuilder
+    private func preferencesSection(vm: SettingsViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            headerLabel("Workout Preferences", icon: "slider.horizontal.3")
+            VStack(spacing: 12) {
+                preferencesRows(vm: vm)
+            }
+            .padding()
+            .background(Color.secondary.opacity(0.05))
+            .cornerRadius(12)
+        }
+    }
+    
+    @ViewBuilder
+    private func preferencesRows(vm: SettingsViewModel) -> some View {
+        @Bindable var settings = vm.settings
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Units")
+                    .font(.subheadline.weight(.medium))
+                Text("Speed, distance, altitude & weight")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Picker("Units", selection: $settings.unitSystem) {
+                ForEach(UnitSystem.allCases) { unit in
+                    Text(unit.rawValue).tag(unit)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 170)
+            .labelsHidden()
+            .accessibilityIdentifier("settings_unit_system_picker")
+        }
+        Divider()
+        Toggle(isOn: $settings.audioCuesEnabled) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Interval Audio Cues")
+                    .font(.subheadline.weight(.medium))
+                Text("3-2-1 countdown & step transition tones")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        Divider()
+        Toggle(isOn: $settings.autoStartOnPedaling) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Auto-Start on Pedaling")
+                    .font(.subheadline.weight(.medium))
+                Text("Begin recording automatically when power or cadence is detected")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+    
+    @ViewBuilder
     private func environmentSection(vm: SettingsViewModel) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             headerLabel("Environment", icon: "mountain.2.fill")
@@ -171,9 +247,17 @@ struct SettingsView: View {
     @ViewBuilder
     private func profileRows(vm: SettingsViewModel) -> some View {
         @Bindable var settings = vm.settings
+        let isImperial = settings.unitSystem == .imperial
         stepperInputRow(title: "FTP", subtitle: "Functional Threshold Power", value: $settings.userFTP, unit: "W", range: 50...600, step: 1)
         Divider()
-        stepperInputRow(title: "Weight", subtitle: "Body weight for physics", value: $settings.userWeight, unit: "kg", range: 30...200, step: 0.1)
+        stepperInputRow(
+            title: "Weight",
+            subtitle: "Body weight for physics",
+            value: isImperial ? weightLbsBinding($settings.userWeight) : $settings.userWeight,
+            unit: isImperial ? "lbs" : "kg",
+            range: isImperial ? 66...440 : 30...200,
+            step: isImperial ? 0.5 : 0.1
+        )
         Divider()
         stepperInputRow(title: "LTHR", subtitle: "Lactate Threshold HR", value: intBinding($settings.userLTHR), unit: "BPM", range: 80...220, step: 1)
         Divider()
@@ -184,7 +268,15 @@ struct SettingsView: View {
     private func environmentRows(vm: SettingsViewModel) -> some View {
         @Bindable var settings = vm.settings
         @Bindable var viewModel = vm
-        stepperInputRow(title: "Training Alt.", subtitle: "Elevation where FTP was set", value: $settings.ftpAltitude, unit: "m", range: 0...4000, step: 10)
+        let isImperial = settings.unitSystem == .imperial
+        stepperInputRow(
+            title: "Training Alt.",
+            subtitle: "Elevation where FTP was set",
+            value: isImperial ? altitudeFeetBinding($settings.ftpAltitude) : $settings.ftpAltitude,
+            unit: isImperial ? "ft" : "m",
+            range: isImperial ? 0...13000 : 0...4000,
+            step: isImperial ? 50 : 10
+        )
         Divider()
         Toggle("Manual Altitude Override", isOn: $viewModel.useAltitudeOverride)
             .font(.subheadline.weight(.medium))
@@ -194,8 +286,15 @@ struct SettingsView: View {
             }
         
         if viewModel.useAltitudeOverride {
-            stepperInputRow(title: "Fixed Alt.", subtitle: "Forced elevation value", value: altitudeBinding($settings.altitudeOverride), unit: "m", range: 0...5000, step: 10)
-                .padding(.leading, 12)
+            stepperInputRow(
+                title: "Fixed Alt.",
+                subtitle: "Forced elevation value",
+                value: isImperial ? optionalAltitudeFeetBinding($settings.altitudeOverride) : altitudeBinding($settings.altitudeOverride),
+                unit: isImperial ? "ft" : "m",
+                range: isImperial ? 0...16000 : 0...5000,
+                step: isImperial ? 50 : 10
+            )
+            .padding(.leading, 12)
         }
     }
     
@@ -262,6 +361,7 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 // Manual Entry / Display
                 TextField("", value: clampedValue, format: .number.precision(.fractionLength(step < 1 ? 1 : 0)))
+                    .focused($isNumericFieldFocused)
                     .accessibilityIdentifier("settings_field_\(title.lowercased().replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: ".", with: ""))")
                     .multilineTextAlignment(.center)
                     .font(.system(.subheadline, design: .rounded, weight: .bold))
@@ -369,6 +469,27 @@ struct SettingsView: View {
         Binding(
             get: { binding.wrappedValue ?? 0.0 },
             set: { binding.wrappedValue = $0 }
+        )
+    }
+    
+    private func weightLbsBinding(_ kgBinding: Binding<Double>) -> Binding<Double> {
+        Binding(
+            get: { kgBinding.wrappedValue * 2.20462262 },
+            set: { kgBinding.wrappedValue = $0 / 2.20462262 }
+        )
+    }
+    
+    private func altitudeFeetBinding(_ metersBinding: Binding<Double>) -> Binding<Double> {
+        Binding(
+            get: { metersBinding.wrappedValue * 3.28084 },
+            set: { metersBinding.wrappedValue = $0 / 3.28084 }
+        )
+    }
+    
+    private func optionalAltitudeFeetBinding(_ metersBinding: Binding<Double?>) -> Binding<Double> {
+        Binding(
+            get: { (metersBinding.wrappedValue ?? 0.0) * 3.28084 },
+            set: { metersBinding.wrappedValue = $0 / 3.28084 }
         )
     }
 }

@@ -154,10 +154,10 @@ struct PeripheralCardView: View {
                     }
                     
                     HStack(spacing: 8) {
-                        if peripheral.capabilities.contains(.heartRate) { capabilityBadge(icon: "heart.fill", color: .red) }
-                        if peripheral.capabilities.contains(.cyclingPower) { capabilityBadge(icon: "bolt.fill", color: .yellow) }
-                        if peripheral.capabilities.contains(.cadence) { capabilityBadge(icon: "bicycle", color: .blue) }
-                        if peripheral.capabilities.contains(.fitnessMachine) { capabilityBadge(icon: "cpu", color: .green) }
+                        if peripheral.capabilities.contains(.heartRate) { capabilityBadge(icon: "heart.fill", label: "Heart Rate", color: .red) }
+                        if peripheral.capabilities.contains(.cyclingPower) { capabilityBadge(icon: "bolt.fill", label: "Power Meter", color: .powerAccent) }
+                        if peripheral.capabilities.contains(.cadence) { capabilityBadge(icon: "bicycle", label: "Cadence", color: .blue) }
+                        if peripheral.capabilities.contains(.fitnessMachine) { capabilityBadge(icon: "cpu", label: "Smart Trainer", color: .green) }
                     }
                 }
                 
@@ -170,15 +170,27 @@ struct PeripheralCardView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .accessibilityLabel("Remove \(peripheral.name)")
                     }
                     
+                    let connecting = viewModel.isConnecting(peripheral)
                     Button(action: { viewModel.toggleConnection(for: peripheral) }) {
-                        Text(peripheral.isConnected ? "Disconnect" : "Connect")
-                            .fontWeight(.bold)
+                        if connecting {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Connecting...")
+                                    .fontWeight(.bold)
+                            }
+                        } else {
+                            Text(peripheral.isConnected ? "Disconnect" : "Connect")
+                                .fontWeight(.bold)
+                        }
                     }
                     .buttonStyle(.bordered)
                     .tint(peripheral.isConnected ? .red : .blue)
                     .controlSize(.small)
+                    .disabled(connecting)
                     .accessibilityIdentifier("connect_button_\(peripheral.name.replacingOccurrences(of: " ", with: "_").lowercased())")
                 }
             }
@@ -189,23 +201,25 @@ struct PeripheralCardView: View {
                 
                 HStack(spacing: 20) {
                     if let hr = viewModel.hrSensor(for: peripheral) {
-                        inlineMetric(value: "\(hr.heartRate ?? 0)", unit: "bpm", icon: "heart.fill", color: .red)
+                        inlineMetric(value: hr.heartRate.map(String.init) ?? "--", unit: "bpm", label: "Heart Rate", icon: "heart.fill", color: .red)
                     }
                     if let pwr = viewModel.powerSensor(for: peripheral) {
-                        inlineMetric(value: "\(pwr.cyclingPower ?? 0)", unit: "w", icon: "bolt.fill", color: .yellow)
+                        inlineMetric(value: pwr.cyclingPower.map(String.init) ?? "--", unit: "W", label: "Power", icon: "bolt.fill", color: .powerAccent)
                     }
                     if let cad = viewModel.cadenceSensor(for: peripheral) {
-                        inlineMetric(value: "\(cad.cadence ?? 0)", unit: "rpm", icon: "bicycle", color: .blue)
+                        inlineMetric(value: cad.cadence.map(String.init) ?? "--", unit: "rpm", label: "Cadence", icon: "bicycle", color: .blue)
                     }
                     
                     Spacer()
                     
                     if let disc = peripheral as? DiscoveredPeripheral, let battery = disc.batteryLevel {
                         VStack(spacing: 2) {
-                            Image(systemName: "battery.100")
+                            Image(systemName: batteryIconName(for: battery))
                                 .foregroundColor(battery > 20 ? .green : .red)
-                            Text("\(battery)%").font(.system(size: 8, weight: .bold))
+                            Text("\(battery)%").font(.caption2.weight(.bold))
                         }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Battery \(battery) percent")
                     }
                 }
                 .padding()
@@ -221,22 +235,35 @@ struct PeripheralCardView: View {
         .shadow(color: Color.black.opacity(0.03), radius: 2, x: 0, y: 2)
     }
 
-    
-    private func capabilityBadge(icon: String, color: Color) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 8))
-            .padding(4)
-            .background(color.opacity(0.1))
-            .foregroundColor(color)
-            .clipShape(Circle())
+    private func batteryIconName(for level: Int) -> String {
+        switch level {
+        case 88...100: return "battery.100"
+        case 63..<88: return "battery.75"
+        case 38..<63: return "battery.50"
+        case 13..<38: return "battery.25"
+        default: return "battery.0"
+        }
     }
     
-    private func inlineMetric(value: String, unit: String, icon: String, color: Color) -> some View {
-        HStack(alignment: .lastTextBaseline, spacing: 2) {
-            Image(systemName: icon).font(.system(size: 10)).foregroundColor(color)
-            Text(value).font(.system(size: 18, weight: .bold, design: .rounded))
-            Text(unit).font(.system(size: 10, weight: .black)).foregroundColor(.secondary)
+    private func capabilityBadge(icon: String, label: String, color: Color) -> some View {
+        Image(systemName: icon)
+            .font(.caption2)
+            .padding(5)
+            .background(color.opacity(0.12))
+            .foregroundColor(color)
+            .clipShape(Circle())
+            .accessibilityLabel(label)
+    }
+    
+    private func inlineMetric(value: String, unit: String, label: String, icon: String, color: Color) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: 3) {
+            Image(systemName: icon).font(.caption2).foregroundColor(color)
+            Text(value).font(.system(.headline, design: .rounded).weight(.bold)).monospacedDigit()
+            Text(unit).font(.caption2.weight(.bold)).foregroundColor(.secondary)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(value) \(unit)")
     }
 }
 

@@ -20,6 +20,10 @@ public class DevicesViewModel {
         bluetoothManager.isScanning
     }
     
+    public func isConnecting(_ peripheral: any SensorPeripheral) -> Bool {
+        bluetoothManager.isConnecting(peripheral)
+    }
+    
     // MARK: - Role-Specific Adaptors
     
     public func hrSensor(for peripheral: any SensorPeripheral) -> HeartRateSensor? {

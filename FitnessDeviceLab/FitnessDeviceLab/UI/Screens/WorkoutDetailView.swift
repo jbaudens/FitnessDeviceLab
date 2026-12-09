@@ -32,7 +32,7 @@ struct WorkoutDetailView: View {
                                             Label("Power", systemImage: "bolt.fill")
                                                 .font(.caption)
                                                 .fontWeight(.black)
-                                                .foregroundColor(.yellow)
+                                                .foregroundColor(.powerAccent)
                                             
                                             Label("Heart Rate", systemImage: "heart.fill")
                                                 .font(.caption)
@@ -42,7 +42,7 @@ struct WorkoutDetailView: View {
                                             Label(workout.primaryMetric.rawValue, systemImage: workout.primaryMetric == .power ? "bolt.fill" : "heart.fill")
                                                 .font(.caption)
                                                 .fontWeight(.black)
-                                                .foregroundColor(workout.primaryMetric == .power ? .yellow : .red)
+                                                .foregroundColor(workout.primaryMetric == .power ? .powerAccent : .red)
                                         }
                                     }
                                 }
@@ -66,31 +66,18 @@ struct WorkoutDetailView: View {
                         }
                         
                         // Stats
-                        HStack(spacing: 40) {
-                            VStack(alignment: .leading) {
-                                Text("Duration")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Text("\(Int(workout.totalDuration / 60)) min")
-                                    .font(.headline)
-                            }
-                            
-                            VStack(alignment: .leading) {
-                                Text("Intensity")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Text("\(String(format: "%.2f", workout.intensityFactor)) IF")
-                                    .font(.headline)
-                            }
-                            
-                            VStack(alignment: .leading) {
-                                Text("Intervals")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Text("\(workout.steps.filter { $0.type == .work }.count)")
-                                    .font(.headline)
-                            }
+                        HStack(spacing: 20) {
+                            statColumn(title: "Duration", value: "\(Int(workout.totalDuration / 60)) min")
+                            Spacer()
+                            statColumn(title: "Est. TSS", value: "\(Int(round(workout.tss)))")
+                            Spacer()
+                            statColumn(title: "Intensity", value: "\(String(format: "%.2f", workout.intensityFactor)) IF")
+                            Spacer()
+                            statColumn(title: "Intervals", value: "\(workout.steps.filter { $0.type == .work }.count)")
                         }
+                        .padding()
+                        .background(Color.secondary.opacity(0.06))
+                        .cornerRadius(12)
                         
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Description")
@@ -99,6 +86,20 @@ struct WorkoutDetailView: View {
                                 .foregroundColor(.secondary)
                             Text(workout.description)
                                 .font(.body)
+                        }
+                        
+                        // Step Breakdown
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Workout Steps (\(workout.steps.count))")
+                                .font(.subheadline)
+                                .fontWeight(.bold)
+                                .foregroundColor(.secondary)
+                            
+                            VStack(spacing: 8) {
+                                ForEach(Array(workout.steps.enumerated()), id: \.element.id) { index, step in
+                                    stepBreakdownRow(index: index, step: step)
+                                }
+                            }
                         }
                         
                         VStack(spacing: 12) {
@@ -135,6 +136,75 @@ struct WorkoutDetailView: View {
                 ContentUnavailableView("Workout Not Found", systemImage: "xmark.circle")
             }
         }
+    }
+    
+    private func statColumn(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.headline)
+                .monospacedDigit()
+        }
+    }
+    
+    private func stepBreakdownRow(index: Int, step: WorkoutStep) -> some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(step.currentZone.color)
+                .frame(width: 10, height: 10)
+            
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("\(index + 1). \(step.type.rawValue)")
+                        .font(.subheadline.weight(.semibold))
+                    if let cadence = step.targetCadence {
+                        Text("• \(cadence) rpm")
+                            .font(.caption)
+                            .foregroundColor(.blue)
+                    }
+                }
+                Text(formatStepTarget(step))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            
+            Spacer()
+            
+            Text(formatStepDuration(step.duration))
+                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                .foregroundColor(.primary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.secondary.opacity(0.06))
+        .cornerRadius(10)
+    }
+    
+    private func formatStepTarget(_ step: WorkoutStep) -> String {
+        if let hr = step.targetHeartRatePercent {
+            let bpm = Int(round(hr * userLTHR))
+            return "\(bpm) bpm (\(Int(round(hr * 100)))% LTHR)"
+        }
+        if let start = step.targetPowerPercent {
+            let startW = Int(round(start * userFTP))
+            if step.isRamp, let end = step.endTargetPowerPercent {
+                let endW = Int(round(end * userFTP))
+                return "Ramp \(startW)–\(endW)W (\(Int(round(start * 100)))–\(Int(round(end * 100)))% FTP)"
+            }
+            return "\(startW)W (\(Int(round(start * 100)))% FTP)"
+        }
+        return "Free Effort"
+    }
+    
+    private func formatStepDuration(_ duration: TimeInterval) -> String {
+        let total = max(0, Int(round(duration)))
+        let mins = total / 60
+        let secs = total % 60
+        if mins == 0 { return "\(secs)s" }
+        if secs == 0 { return "\(mins)m" }
+        return "\(mins)m \(secs)s"
     }
 }
 

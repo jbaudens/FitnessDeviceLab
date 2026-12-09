@@ -29,6 +29,7 @@ struct FitnessDeviceLabApp: App {
         let timer: SessionTimer
         let bluetooth: BluetoothManager
         let exportDir: URL?
+        let playerDefaults: UserDefaults
         
         if shouldIsolate {
             let suiteName = isUITesting ? "com.fitnessdevicelab.uitests" : "com.fitnessdevicelab.unittesthost"
@@ -36,6 +37,7 @@ struct FitnessDeviceLabApp: App {
             if isUnitTestHost || args.contains("-ResetState") {
                 isolatedDefaults.removePersistentDomain(forName: suiteName)
             }
+            playerDefaults = isolatedDefaults
             
             settings = SettingsManager(defaults: isolatedDefaults, secretStore: InMemorySecretStore())
             repository = WorkoutRepository.createForTesting(
@@ -70,6 +72,7 @@ struct FitnessDeviceLabApp: App {
             timer = SessionTimer()
             bluetooth = BluetoothManager(settings: settings, errorManager: error)
             exportDir = nil
+            playerDefaults = .standard
         }
         
         let recorderA = SessionRecorder(settings: settings, exportDirectory: exportDir)
@@ -92,7 +95,7 @@ struct FitnessDeviceLabApp: App {
         self._workoutRepository = State(initialValue: repository)
         
         self._devicesViewModel = State(initialValue: DevicesViewModel(bluetoothManager: bluetooth))
-        self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(workoutManager: workout, bluetoothManager: bluetooth, settings: settings))
+        self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(workoutManager: workout, bluetoothManager: bluetooth, settings: settings, defaults: playerDefaults))
     }
 
     var body: some Scene {

@@ -15,11 +15,7 @@ struct ActivityProfileSelector: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     ForEach(profiles) { profile in
-                        ProfileCard(
-                            profile: profile,
-                            isSelected: selectedProfile.id == profile.id
-                        )
-                        .onTapGesture {
+                        Button {
                             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                                 selectedProfile = profile
                             }
@@ -27,7 +23,15 @@ struct ActivityProfileSelector: View {
                             let impact = UIImpactFeedbackGenerator(style: .medium)
                             impact.impactOccurred()
                             #endif
+                        } label: {
+                            ProfileCard(
+                                profile: profile,
+                                isSelected: selectedProfile.id == profile.id
+                            )
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(profile.name) profile")
+                        .accessibilityAddTraits(selectedProfile.id == profile.id ? [.isButton, .isSelected] : .isButton)
                     }
                 }
                 .padding(.horizontal)

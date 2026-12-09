@@ -72,6 +72,7 @@ public protocol BluetoothDriver: AnyObject {
     var state: CBManagerState { get }
     var isScanning: Bool { get }
     var peripherals: [any SensorPeripheral] { get }
+    var pendingConnectionIDs: Set<UUID> { get }
     
     func startScanning()
     func stopScanning()
@@ -80,6 +81,10 @@ public protocol BluetoothDriver: AnyObject {
     
     var onUpdate: (() -> Void)? { get set }
     var onError: ((AppError.BluetoothError) -> Void)? { get set }
+}
+
+public extension BluetoothDriver {
+    var pendingConnectionIDs: Set<UUID> { [] }
 }
 
 /// Abstracts the FTMS Control Point write channel so FTMS handshake logic can be tested without CoreBluetooth hardware.

@@ -6,24 +6,65 @@ struct DualPowerComparisonView: View {
     let recorderB: SessionRecorder
     
     @State private var comparisonPoints: [ComparisonPoint] = []
+    @State private var chartComparisonPoints: [ComparisonPoint] = []
     @State private var summary: ComparisonSummary?
     @State private var selectedTab: Int = 0
+    @State private var selectedMetric: ComparisonMetric = .power
+    @State private var hrComparisonPoints: [HRComparisonPoint] = []
     @Environment(\.dismiss) private var dismiss
+    
+    enum ComparisonMetric: String, CaseIterable, Identifiable {
+        case power = "Power"
+        case heartRate = "Heart Rate"
+        var id: String { rawValue }
+    }
+    
+    private var hasDualHRData: Bool {
+        recorderA.trackpoints.contains(where: { $0.hr != nil }) &&
+        recorderB.trackpoints.contains(where: { $0.hr != nil })
+    }
+    
+    private var setALabel: String {
+        selectedMetric == .power
+            ? (recorderA.powerSource?.name ?? "Set A")
+            : (recorderA.hrSource?.name ?? "Set A")
+    }
+    
+    private var setBLabel: String {
+        selectedMetric == .power
+            ? (recorderB.powerSource?.name ?? "Set B")
+            : (recorderB.hrSource?.name ?? "Set B")
+    }
     
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Analysis Mode", selection: $selectedTab) {
-                    Text("Overview").tag(0)
-                    Text("Intervals").tag(1)
+                VStack(spacing: 8) {
+                    if hasDualHRData {
+                        Picker("Metric", selection: $selectedMetric) {
+                            ForEach(ComparisonMetric.allCases) { metric in
+                                Text(metric.rawValue).tag(metric)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    
+                    if selectedMetric == .power {
+                        Picker("Analysis Mode", selection: $selectedTab) {
+                            Text("Overview").tag(0)
+                            Text("Intervals").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+                    }
                 }
-                .pickerStyle(.segmented)
                 .padding()
                 .background(Color.systemBackground)
                 
                 ScrollView {
                     VStack(spacing: 24) {
-                        if let summary {
+                        if selectedMetric == .heartRate {
+                            hrOverviewTab
+                        } else if let summary {
                             switch selectedTab {
                             case 0:
                                 overviewTab(summary: summary)
@@ -40,7 +81,7 @@ struct DualPowerComparisonView: View {
                 }
             }
             .background(Color.systemGroupedBackground)
-            .navigationTitle("Dual Power Lab")
+            .navigationTitle(selectedMetric == .power ? "Dual Power Lab" : "Dual HR Lab")
             .inlineNavigationBarTitle()
             .toolbar {
                 ToolbarItem(placement: .adaptiveTrailing) {
@@ -60,34 +101,141 @@ struct DualPowerComparisonView: View {
             pointsB: recorderB.trackpoints
         )
         self.comparisonPoints = points
+        self.chartComparisonPoints = downsampleComparison(points, maxPoints: 400)
         self.summary = PowerComparisonEngine.summarize(points: points)
+        self.hrComparisonPoints = buildHRComparisonPoints()
+    }
+    
+    private func downsampleComparison<T>(_ items: [T], maxPoints: Int) -> [T] {
+        guard items.count > maxPoints, maxPoints > 2 else { return items }
+        let stride = max(1, items.count / maxPoints)
+        var result: [T] = []
+        result.reserveCapacity(maxPoints + 1)
+        for idx in Swift.stride(from: 0, to: items.count, by: stride) {
+            result.append(items[idx])
+        }
+        if let last = items.last, (items.count - 1) % stride != 0 {
+            result.append(last)
+        }
+        return result
+    }
+    
+    private func buildHRComparisonPoints() -> [HRComparisonPoint] {
+        let count = min(recorderA.trackpoints.count, recorderB.trackpoints.count)
+        guard count > 0 else { return [] }
+        let firstTime = recorderA.trackpoints.first?.time ?? Date()
+        let raw: [HRComparisonPoint] = (0..<count).compactMap { idx in
+            let ptA = recorderA.trackpoints[idx]
+            let ptB = recorderB.trackpoints[idx]
+            guard ptA.hr != nil || ptB.hr != nil else { return nil }
+            return HRComparisonPoint(
+                elapsedSeconds: max(0, ptA.time.timeIntervalSince(firstTime)),
+                hrA: ptA.hr,
+                hrB: ptB.hr
+            )
+        }
+        return downsampleComparison(raw, maxPoints: 400)
+    }
+    
+    private var seriesLegend: some View {
+        HStack(spacing: 16) {
+            HStack(spacing: 6) {
+                Circle().fill(Color.blue).frame(width: 10, height: 10)
+                Text("Set A: \(setALabel)")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            HStack(spacing: 6) {
+                Circle().fill(Color.purple).frame(width: 10, height: 10)
+                Text("Set B: \(setBLabel)")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            Spacer()
+        }
+        .padding(.horizontal)
+    }
+    
+    @ViewBuilder
+    private var hrOverviewTab: some View {
+        let validPairs = hrComparisonPoints.compactMap { pt -> (a: Int, b: Int, delta: Int)? in
+            guard let a = pt.hrA, let b = pt.hrB else { return nil }
+            return (a, b, a - b)
+        }
+        let avgA = validPairs.isEmpty ? 0.0 : Double(validPairs.map(\.a).reduce(0, +)) / Double(validPairs.count)
+        let avgB = validPairs.isEmpty ? 0.0 : Double(validPairs.map(\.b).reduce(0, +)) / Double(validPairs.count)
+        let avgDelta = validPairs.isEmpty ? 0.0 : Double(validPairs.map { abs($0.delta) }.reduce(0, +)) / Double(validPairs.count)
+        let maxDelta = validPairs.map { abs($0.delta) }.max() ?? 0
+        
+        VStack(spacing: 24) {
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    MetricCard(title: "AVG HR A", value: String(format: "%.0f", avgA), unit: "bpm", color: .blue)
+                    MetricCard(title: "AVG HR B", value: String(format: "%.0f", avgB), unit: "bpm", color: .purple)
+                }
+                HStack(spacing: 12) {
+                    MetricCard(title: "AVG DELTA", value: String(format: "%.1f", avgDelta), unit: "bpm", color: .orange)
+                    MetricCard(title: "MAX DELTA", value: "\(maxDelta)", unit: "bpm", color: .red)
+                }
+            }
+            .padding(.horizontal)
+            
+            seriesLegend
+            
+            VStack(alignment: .leading, spacing: 8) {
+                Text("HEART RATE OVERLAY")
+                    .font(.caption2.weight(.black))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal)
+                
+                Chart {
+                    ForEach(hrComparisonPoints) { point in
+                        if let hrA = point.hrA {
+                            LineMark(x: .value("Time", point.elapsedSeconds), y: .value("HR A", hrA), series: .value("Series", "A"))
+                                .foregroundStyle(.blue)
+                        }
+                        if let hrB = point.hrB {
+                            LineMark(x: .value("Time", point.elapsedSeconds), y: .value("HR B", hrB), series: .value("Series", "B"))
+                                .foregroundStyle(.purple)
+                        }
+                    }
+                }
+                .frame(height: 300)
+                .padding()
+                .background(Color.secondarySystemGroupedBackground)
+                .cornerRadius(12)
+                .padding(.horizontal)
+            }
+        }
     }
     
     @ViewBuilder
     private func overviewTab(summary: ComparisonSummary) -> some View {
-        VStack(spacing: 32) {
+        VStack(spacing: 24) {
             SummaryDashboard(summary: summary)
                 .padding(.horizontal)
             
+            seriesLegend
+            
             VStack(alignment: .leading, spacing: 8) {
                 Text("POWER OVERLAY")
-                    .font(.system(size: 10, weight: .black))
+                    .font(.caption2.weight(.black))
                     .foregroundColor(.secondary)
                     .padding(.horizontal)
                 
-                PowerOverlayChart(points: comparisonPoints)
-                    .frame(height: 400)
+                PowerOverlayChart(points: chartComparisonPoints)
+                    .frame(height: 360)
                     .padding(.horizontal)
             }
             
             VStack(alignment: .leading, spacing: 8) {
                 Text("POWER DELTA (A - B)")
-                    .font(.system(size: 10, weight: .black))
+                    .font(.caption2.weight(.black))
                     .foregroundColor(.secondary)
                     .padding(.horizontal)
                 
-                DeltaChart(points: comparisonPoints)
-                    .frame(height: 250)
+                DeltaChart(points: chartComparisonPoints)
+                    .frame(height: 240)
                     .padding(.horizontal)
             }
         }
@@ -304,6 +452,13 @@ private struct DeltaChart: View {
         let secs = Int(seconds) % 60
         return String(format: "%02d:%02d", mins, secs)
     }
+}
+
+private struct HRComparisonPoint: Identifiable {
+    let id = UUID()
+    let elapsedSeconds: TimeInterval
+    let hrA: Int?
+    let hrB: Int?
 }
 
 #Preview {

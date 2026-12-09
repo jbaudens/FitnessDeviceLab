@@ -55,16 +55,17 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
         iconName: "bicycle",
         colorName: "blue",
         pages: [
-            // Page 1: General
+            // Page 1: Ride Essentials (glanceable core metrics including live HR & Power)
             DataPage(fields: [
-                // instant
-                .power3s, .slPower, .slPower3s, .powerBalance,
-                .dfaAlpha1, .speed, .cadence,
-                //lap
-                .lapAvgPower, .lapNP, .lapAvgHR, .lapAvgCadence,
-                //overall
-                .avgPower, .normalizedPower, .slAvgPower, .slNP, .distance
+                .power3s, .currentHR, .cadence, .speed,
+                .lapAvgPower, .lapAvgHR, .avgPower, .distance
             ]),
+            // Page 2: Altitude & Lab Analysis
+            DataPage(fields: [
+                .slPower3s, .slAvgPower, .slNP,
+                .homePower3s, .powerBalance, .dfaAlpha1,
+                .normalizedPower, .intensityFactor, .tss
+            ])
         ],
         graphs: [.workout]
     )
