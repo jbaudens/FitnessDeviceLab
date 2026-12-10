@@ -117,6 +117,127 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         }
     }
     
+    /// True for power fields expressed in Watts (actual or altitude-adjusted).
+    var isWattageField: Bool {
+        unit(for: .metric) == "W"
+    }
+    
+    /// True for cadence fields expressed in RPM.
+    var isCadence: Bool {
+        switch self {
+        case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence: return true
+        default: return false
+        }
+    }
+    
+    /// True for Sea Level or Home altitude-adjusted power metrics.
+    var isAltitudeAdjusted: Bool {
+        switch self {
+        case .slPower, .slPower3s, .slPower10s, .slPower30s, .slAvgPower, .slMaxPower, .slMinPower, .slNP, .slIF, .slTSS, .slWkg, .slFTP,
+             .homePower, .homePower3s, .homePower10s, .homePower30s, .homeAvgPower, .homeMaxPower, .homeMinPower, .homeNP, .homeIF, .homeTSS, .homeWkg, .homeFTP,
+             .lapSlAvgPower, .lapSlMaxPower, .lapSlMinPower, .lapSlNP, .lapSlIF, .lapSlTSS, .lapSlWkg,
+             .lapHomeAvgPower, .lapHomeMaxPower, .lapHomeMinPower, .lapHomeNP, .lapHomeIF, .lapHomeTSS, .lapHomeWkg:
+            return true
+        default:
+            return false
+        }
+    }
+    
+    /// True for environment/profile baseline metrics that are identical across Set A and Set B.
+    var isSharedEnvironmentField: Bool {
+        switch self {
+        case .altitude, .localFTP, .slFTP, .homeFTP, .lapTime:
+            return true
+        default:
+            return false
+        }
+    }
+    
+    /// Maps altitude-adjusted fields between Sea Level and Home reference elevations.
+    public func resolved(for reference: AltitudePowerReference) -> DataFieldType {
+        switch reference {
+        case .seaLevel:
+            switch self {
+            case .homePower: return .slPower
+            case .homePower3s: return .slPower3s
+            case .homePower10s: return .slPower10s
+            case .homePower30s: return .slPower30s
+            case .homeAvgPower: return .slAvgPower
+            case .homeMaxPower: return .slMaxPower
+            case .homeMinPower: return .slMinPower
+            case .homeNP: return .slNP
+            case .homeIF: return .slIF
+            case .homeTSS: return .slTSS
+            case .homeWkg: return .slWkg
+            case .homeFTP: return .slFTP
+            case .lapHomeAvgPower: return .lapSlAvgPower
+            case .lapHomeMaxPower: return .lapSlMaxPower
+            case .lapHomeMinPower: return .lapSlMinPower
+            case .lapHomeNP: return .lapSlNP
+            case .lapHomeIF: return .lapSlIF
+            case .lapHomeTSS: return .lapSlTSS
+            case .lapHomeWkg: return .lapSlWkg
+            default: return self
+            }
+        case .home:
+            switch self {
+            case .slPower: return .homePower
+            case .slPower3s: return .homePower3s
+            case .slPower10s: return .homePower10s
+            case .slPower30s: return .homePower30s
+            case .slAvgPower: return .homeAvgPower
+            case .slMaxPower: return .homeMaxPower
+            case .slMinPower: return .homeMinPower
+            case .slNP: return .homeNP
+            case .slIF: return .homeIF
+            case .slTSS: return .homeTSS
+            case .slWkg: return .homeWkg
+            case .slFTP: return .homeFTP
+            case .lapSlAvgPower: return .lapHomeAvgPower
+            case .lapSlMaxPower: return .lapHomeMaxPower
+            case .lapSlMinPower: return .lapHomeMinPower
+            case .lapSlNP: return .lapHomeNP
+            case .lapSlIF: return .lapHomeIF
+            case .lapSlTSS: return .lapHomeTSS
+            case .lapSlWkg: return .lapHomeWkg
+            default: return self
+            }
+        }
+    }
+    
+    /// Concise display label tailored for glanceable tiles and side-by-side comparison rows.
+    public var compactLabel: String {
+        switch self {
+        case .slPower: return "SL Power"
+        case .slPower3s: return "SL 3s Pwr"
+        case .slPower10s: return "SL 10s Pwr"
+        case .slPower30s: return "SL 30s Pwr"
+        case .slAvgPower: return "SL Avg Pwr"
+        case .slMaxPower: return "SL Max Pwr"
+        case .slMinPower: return "SL Min Pwr"
+        case .slNP: return "SL NP®"
+        case .slIF: return "SL IF®"
+        case .slTSS: return "SL TSS®"
+        case .slWkg: return "SL W/kg"
+        case .slFTP: return "SL FTP"
+        case .lapSlAvgPower: return "Lap SL Avg"
+        case .lapSlMaxPower: return "Lap SL Max"
+        case .lapSlMinPower: return "Lap SL Min"
+        case .lapSlNP: return "Lap SL NP®"
+        case .lapSlIF: return "Lap SL IF®"
+        case .lapSlTSS: return "Lap SL TSS®"
+        case .lapSlWkg: return "Lap SL W/kg"
+        case .lapHomeAvgPower: return "Lap Home Avg"
+        case .lapHomeMaxPower: return "Lap Home Max"
+        case .lapHomeMinPower: return "Lap Home Min"
+        case .lapHomeNP: return "Lap Home NP®"
+        case .lapHomeIF: return "Lap Home IF®"
+        case .lapHomeTSS: return "Lap Home TSS®"
+        case .lapHomeWkg: return "Lap Home W/kg"
+        default: return rawValue
+        }
+    }
+    
     func value(for engine: DataFieldEngine, settings: SettingsProvider) -> Double? {
         let m = engine.calculatedMetrics
         let hrv = engine.hrvMetrics
@@ -249,7 +370,12 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .currentHR, .avgHR, .maxHR, .minHR, .lapAvgHR, .lapMaxHR, .lapMinHR: return .red
         case .dfaAlpha1, .avnn, .sdnn, .rmssd, .pnn50: return .purple
-        case .intensityFactor, .tss, .slIF, .slTSS, .homeIF, .homeTSS, .lapNP, .lapIF, .lapTSS, .lapSlNP, .lapSlIF, .lapSlTSS, .lapHomeNP, .lapHomeIF, .lapHomeTSS: return .orange
+        case .slPower, .slPower3s, .slPower10s, .slPower30s, .slAvgPower, .slMaxPower, .slMinPower, .slNP, .slWkg, .slFTP,
+             .homePower, .homePower3s, .homePower10s, .homePower30s, .homeAvgPower, .homeMaxPower, .homeMinPower, .homeNP, .homeWkg, .homeFTP,
+             .lapSlAvgPower, .lapSlMaxPower, .lapSlMinPower, .lapSlNP, .lapSlWkg,
+             .lapHomeAvgPower, .lapHomeMaxPower, .lapHomeMinPower, .lapHomeNP, .lapHomeWkg:
+            return .teal
+        case .intensityFactor, .tss, .slIF, .slTSS, .homeIF, .homeTSS, .lapNP, .lapIF, .lapTSS, .lapSlIF, .lapSlTSS, .lapHomeIF, .lapHomeTSS: return .orange
         case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence: return .blue
         case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed, .distance, .lapDistance: return .green
         case .powerBalance: return .orange
@@ -360,7 +486,7 @@ struct DataFieldTile: View {
     
     var body: some View {
         DataFieldDisplayView(
-            label: type.rawValue,
+            label: type.compactLabel,
             value: valueText,
             unit: type.unit(for: settings.unitSystem),
             color: type.color
