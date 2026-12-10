@@ -132,6 +132,28 @@ struct WorkoutDetailView: View {
                     .padding()
                 }
                 .navigationTitle(workout.name)
+                .toolbar {
+                    ToolbarItem(placement: .automatic) {
+                        Menu {
+                            ShareLink(
+                                item: ExportedWorkoutDocument(workout: workout, format: .zwo),
+                                preview: SharePreview(WorkoutFileCodec.sanitizedFilename(for: workout.name, extension: "zwo"))
+                            ) {
+                                Label("Export as Zwift (.zwo)", systemImage: "doc.text")
+                            }
+                            
+                            ShareLink(
+                                item: ExportedWorkoutDocument(workout: workout, format: .mrc),
+                                preview: SharePreview(WorkoutFileCodec.sanitizedFilename(for: workout.name, extension: "mrc"))
+                            ) {
+                                Label("Export as MRC (.mrc)", systemImage: "doc.plaintext")
+                            }
+                        } label: {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("export_workout_menu")
+                    }
+                }
             } else {
                 ContentUnavailableView("Workout Not Found", systemImage: "xmark.circle")
             }

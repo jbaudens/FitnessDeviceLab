@@ -2,10 +2,15 @@ import SwiftUI
 
 struct WorkoutPlayerView: View {
     @Bindable var viewModel: WorkoutPlayerViewModel
+    var profileRepository: ActivityProfileRepository? = nil
     var onNavigateToDevices: (() -> Void)? = nil
     
     var body: some View {
-        WorkoutPlayerContentView(viewModel: viewModel, onNavigateToDevices: onNavigateToDevices)
+        WorkoutPlayerContentView(
+            viewModel: viewModel,
+            profileRepository: profileRepository,
+            onNavigateToDevices: onNavigateToDevices
+        )
     }
 }
 
@@ -226,8 +231,14 @@ struct WorkoutPlayerView: View {
 
 struct WorkoutPlayerContentView: View {
     @Bindable var viewModel: WorkoutPlayerViewModel
+    var profileRepository: ActivityProfileRepository? = nil
     var onNavigateToDevices: (() -> Void)? = nil
     @State private var summaryRecorderSelection: Int = 0
+    @State private var showingProfileManager: Bool = false
+    
+    private var resolvedProfileRepository: ActivityProfileRepository {
+        profileRepository ?? .shared
+    }
     
     private var connectedPeripheralIDs: [UUID] {
         viewModel.bluetoothManager.peripherals
@@ -260,6 +271,9 @@ struct WorkoutPlayerContentView: View {
         }
         .onAppear {
             viewModel.applyRememberedAndAutoAssignSensors()
+            if let matching = resolvedProfileRepository.profiles.first(where: { $0.id == viewModel.workoutManager.activeProfile.id }) {
+                viewModel.workoutManager.activeProfile = matching
+            }
         }
         .onChange(of: connectedPeripheralIDs) { oldIDs, newIDs in
             if newIDs.count > oldIDs.count {
@@ -494,8 +508,15 @@ struct WorkoutPlayerContentView: View {
             
             ActivityProfileSelector(
                 selectedProfile: $viewModel.workoutManager.activeProfile,
-                profiles: ActivityProfile.availableProfiles
+                profiles: resolvedProfileRepository.profiles,
+                onCustomize: { showingProfileManager = true }
             )
+            .sheet(isPresented: $showingProfileManager) {
+                ActivityProfilesManagerView(
+                    repository: resolvedProfileRepository,
+                    selectedProfile: $viewModel.workoutManager.activeProfile
+                )
+            }
             
             if let workout = viewModel.workoutManager.selectedWorkout {
                 selectedWorkoutCard(workout: workout)

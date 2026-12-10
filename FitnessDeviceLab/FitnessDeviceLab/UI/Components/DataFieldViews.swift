@@ -2,7 +2,23 @@ import SwiftUI
 import Charts
 import Combine
 
-public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
+/// Logical grouping of data fields for the Activity Profile editor picker.
+public enum DataFieldCategory: String, CaseIterable, Identifiable, Sendable {
+    case power = "Power"
+    case seaLevelPower = "Altitude (Sea Level)"
+    case homePower = "Altitude (Home)"
+    case heartRateAndHRV = "Heart Rate & HRV"
+    case cadenceAndMotion = "Cadence & Motion"
+    case lapMetrics = "Lap Metrics"
+    
+    public var id: String { rawValue }
+    
+    public var fields: [DataFieldType] {
+        DataFieldType.allCases.filter { $0.category == self }
+    }
+}
+
+public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable {
     // Heart Rate
     case currentHR = "Heart Rate"
     case avgHR = "Avg HR"
@@ -109,6 +125,31 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable {
     case lapHomeWkg = "Lap Home W/kg"
     
     public var id: String { rawValue }
+    
+    /// Category used when organizing fields in the Activity Profile editor.
+    public var category: DataFieldCategory {
+        switch self {
+        case .currentPower, .power3s, .power10s, .power30s, .avgPower, .maxPower, .minPower,
+             .normalizedPower, .intensityFactor, .tss, .wattsPerKg, .localFTP, .powerBalance:
+            return .power
+        case .slPower, .slPower3s, .slPower10s, .slPower30s, .slAvgPower, .slMaxPower, .slMinPower,
+             .slNP, .slIF, .slTSS, .slWkg, .slFTP:
+            return .seaLevelPower
+        case .homePower, .homePower3s, .homePower10s, .homePower30s, .homeAvgPower, .homeMaxPower, .homeMinPower,
+             .homeNP, .homeIF, .homeTSS, .homeWkg, .homeFTP:
+            return .homePower
+        case .currentHR, .avgHR, .maxHR, .minHR, .dfaAlpha1, .avnn, .sdnn, .rmssd, .pnn50:
+            return .heartRateAndHRV
+        case .cadence, .avgCadence, .maxCadence, .minCadence, .speed, .avgSpeed, .distance, .altitude:
+            return .cadenceAndMotion
+        case .lapAvgPower, .lapMaxPower, .lapMinPower, .lapNP, .lapIF, .lapTSS,
+             .lapAvgHR, .lapMaxHR, .lapMinHR, .lapAvgCadence, .lapMaxCadence, .lapMinCadence,
+             .lapTime, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed, .lapDistance,
+             .lapSlAvgPower, .lapSlMaxPower, .lapSlMinPower, .lapSlNP, .lapSlIF, .lapSlTSS, .lapSlWkg,
+             .lapHomeAvgPower, .lapHomeMaxPower, .lapHomeMinPower, .lapHomeNP, .lapHomeIF, .lapHomeTSS, .lapHomeWkg:
+            return .lapMetrics
+        }
+    }
     
     var isHR: Bool {
         switch self {

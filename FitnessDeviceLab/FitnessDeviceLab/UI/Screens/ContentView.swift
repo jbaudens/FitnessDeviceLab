@@ -9,6 +9,7 @@ struct ContentView: View {
     let workoutManager: WorkoutSessionManager
     let settingsManager: SettingsManager
     var workoutRepository: WorkoutRepository = .shared
+    var profileRepository: ActivityProfileRepository? = nil
     
     @Environment(ErrorManager.self) private var errorManager
 
@@ -119,6 +120,7 @@ struct ContentView: View {
             NavigationStack {
                 WorkoutPlayerView(
                     viewModel: workoutPlayerViewModel,
+                    profileRepository: profileRepository,
                     onNavigateToDevices: { navigationManager.selectedTab = .devices }
                 )
             }
@@ -175,6 +177,7 @@ struct ContentView: View {
             NavigationStack {
                 WorkoutPlayerView(
                     viewModel: workoutPlayerViewModel,
+                    profileRepository: profileRepository,
                     onNavigateToDevices: { navigationManager.selectedTab = .devices }
                 )
             }
