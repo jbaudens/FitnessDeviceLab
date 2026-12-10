@@ -62,8 +62,14 @@ public class DiscoveredPeripheral: NSObject, Identifiable, SensorPeripheral {
     private let powerHandler = PowerMeterHandler()
     private let ftmsHandler = FTMSHandler()
     
-    // FTMS State required for protocol compliance
+    // FTMS & Cycling Power Control Point characteristics
     public var controlPointCharacteristic: CBCharacteristic?
+    public var powerControlPointCharacteristic: CBCharacteristic?
+    public var calibrationState: CalibrationState = .idle
+    
+    public var supportsCalibration: Bool {
+        powerControlPointCharacteristic != nil
+    }
     
     // FTMS Capabilities (from 0x2ACC) exposed via handler
     public var supportsResistanceControl: Bool { ftmsHandler.supportsResistanceControl }
@@ -88,6 +94,8 @@ public class DiscoveredPeripheral: NSObject, Identifiable, SensorPeripheral {
         powerBalance = nil
         latestRRIntervals.removeAll()
         controlPointCharacteristic = nil
+        powerControlPointCharacteristic = nil
+        calibrationState = .idle
         ftmsHandler.resetControlState()
         powerHandler.reset()
     }
@@ -105,6 +113,7 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
     // Standard Characteristic UUIDs
     private static let heartRateMeasurementUUID = CBUUID(string: "2A37")
     private static let cyclingPowerMeasurementUUID = CBUUID(string: "2A63")
+    private static let cyclingPowerControlPointUUID = CBUUID(string: "2A66")
     private static let indoorBikeDataUUID = CBUUID(string: "2AD2")
     private static let cscMeasurementUUID = CBUUID(string: "2A5B")
     private static let fitnessMachineControlPointUUID = CBUUID(string: "2AD9")
@@ -140,7 +149,7 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
             case Self.heartRateServiceUUID:
                 peripheral.discoverCharacteristics([Self.heartRateMeasurementUUID], for: service)
             case Self.cyclingPowerServiceUUID:
-                peripheral.discoverCharacteristics([Self.cyclingPowerMeasurementUUID], for: service)
+                peripheral.discoverCharacteristics([Self.cyclingPowerMeasurementUUID, Self.cyclingPowerControlPointUUID], for: service)
             case Self.fitnessMachineServiceUUID:
                 peripheral.discoverCharacteristics([
                     Self.indoorBikeDataUUID,
@@ -168,6 +177,12 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
                 self.controlPointCharacteristic = characteristic
                 peripheral.setNotifyValue(true, for: characteristic)
             }
+            if characteristic.uuid == Self.cyclingPowerControlPointUUID {
+                self.powerControlPointCharacteristic = characteristic
+                if characteristic.properties.contains(.indicate) || characteristic.properties.contains(.notify) {
+                    peripheral.setNotifyValue(true, for: characteristic)
+                }
+            }
             
             if characteristic.properties.contains(.read) {
                 peripheral.readValue(for: characteristic)
@@ -192,6 +207,10 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
             hrHandler.handleMeasurement(data: data, peripheral: self)
         case Self.cyclingPowerMeasurementUUID:
             powerHandler.handleCyclingPowerMeasurement(data: data, peripheral: self)
+        case Self.cyclingPowerControlPointUUID:
+            if let result = powerHandler.parseControlPointResponse(data) {
+                self.calibrationState = result
+            }
         case Self.cscMeasurementUUID:
             powerHandler.handleCSCMeasurement(data: data, peripheral: self)
         case Self.indoorBikeDataUUID:
@@ -219,6 +238,15 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
     
     public func setResistanceLevel(_ level: Double) {
         ftmsHandler.setResistanceLevel(level, peripheral: self)
+    }
+    
+    public func requestZeroOffsetCalibration() {
+        guard let cp = powerControlPointCharacteristic, isConnected else {
+            calibrationState = .failed("Zero-offset calibration unavailable")
+            return
+        }
+        calibrationState = .calibrating
+        peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: cp, type: .withResponse)
     }
 }
 

@@ -40,6 +40,14 @@ public protocol ResistanceControllable: AnyObject, Observation.Observable {
     func setResistanceLevel(_ level: Double)
 }
 
+/// Lifecycle state of a BLE power meter zero-offset calibration request.
+nonisolated public enum CalibrationState: Equatable, Sendable {
+    case idle
+    case calibrating
+    case succeeded(offset: Int?)
+    case failed(String)
+}
+
 // MARK: - Base Peripheral Protocol
 
 public protocol SensorPeripheral: AnyObject, Observation.Observable {
@@ -62,8 +70,18 @@ public protocol SensorPeripheral: AnyObject, Observation.Observable {
     var supportsPowerControl: Bool { get }
     var supportsResistanceControl: Bool { get }
     
+    var supportsCalibration: Bool { get }
+    var calibrationState: CalibrationState { get }
+    
     func setTargetPower(_ watts: Int)
     func setResistanceLevel(_ level: Double)
+    func requestZeroOffsetCalibration()
+}
+
+public extension SensorPeripheral {
+    var supportsCalibration: Bool { false }
+    var calibrationState: CalibrationState { .idle }
+    func requestZeroOffsetCalibration() {}
 }
 
 // MARK: - Internal Bluetooth Driver Protocol

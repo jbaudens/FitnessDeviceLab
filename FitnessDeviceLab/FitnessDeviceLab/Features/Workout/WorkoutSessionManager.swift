@@ -117,6 +117,7 @@ public class WorkoutSessionManager {
         self.trainerController.trainer = control
         
         setpointCalculator.reset()
+        hardwareOrchestrator.resetPowerMatch()
         trainerController.reset()
         lapManager.reset()
         stateMachine.reset()
@@ -169,6 +170,7 @@ public class WorkoutSessionManager {
         recorderB.isRecording = false
         
         setpointCalculator.reset()
+        hardwareOrchestrator.resetPowerMatch()
         trainerController.reset()
         lapManager.reset()
         stateMachine.reset()
@@ -270,6 +272,12 @@ public class WorkoutSessionManager {
     public var canEnableErgMode: Bool {
         return trainerController.trainer?.supportsPowerControl ?? false
     }
+    
+    /// Current closed-loop PowerMatch offset (watts) applied to the trainer.
+    public var powerMatchOffsetWatts: Int { hardwareOrchestrator.powerMatchOffsetWatts }
+    
+    /// True when PowerMatch is actively controlling the trainer using a distinct Set A external power meter.
+    public var isPowerMatchActive: Bool { hardwareOrchestrator.isPowerMatchActive }
     
     /// Current altitude from location provider or manual settings override.
     public var currentEffectiveAltitude: Double? {
@@ -424,6 +432,10 @@ public class WorkoutSessionManager {
         
         let primaryHRSource = recorderA.hrSource ?? recorderB.hrSource
         let currentHR = primaryHRSource?.heartRate
+        let externalPowerSource = recorderA.powerSource
+        let trainerID = trainerController.trainer?.id
+        let isDistinctExternalMeter = (externalPowerSource != nil && trainerID != nil && externalPowerSource?.id != trainerID)
+        let currentCadence = recorderA.cadenceSource?.cadence ?? recorderB.cadenceSource?.cadence
         let hOutput = hardwareOrchestrator.update(
             selectedWorkout: selectedWorkout,
             freeRideMode: freeRideControlMode,
@@ -437,7 +449,10 @@ public class WorkoutSessionManager {
             isFinished: output.isFinished,
             difficultyScale: workoutDifficultyScale,
             currentHR: currentHR,
-            currentAltitude: altitude
+            currentAltitude: altitude,
+            externalPowerWatts: externalPowerSource?.cyclingPower,
+            currentCadenceRPM: currentCadence,
+            isExternalMeterDistinctFromTrainer: isDistinctExternalMeter
         )
         
         currentTargetPower = hOutput.power

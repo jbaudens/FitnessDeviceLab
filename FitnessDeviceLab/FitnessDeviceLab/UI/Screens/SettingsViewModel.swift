@@ -31,6 +31,7 @@ public class SettingsViewModel {
         settings.setAudioCuesEnabled(true)
         settings.setAutoStartOnPedaling(false)
         settings.setScaleErgToAltitude(false)
+        settings.setPowerMatchEnabled(false)
         useAltitudeOverride = false
     }
 }

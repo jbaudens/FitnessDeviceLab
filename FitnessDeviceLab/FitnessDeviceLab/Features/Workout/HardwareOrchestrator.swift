@@ -3,12 +3,26 @@ import Foundation
 public class HardwareOrchestrator {
     private let trainerController: TrainerController
     private let setpointCalculator: TrainerSetpointCalculator
+    private let powerMatchController: PowerMatchController
     private let settings: SettingsProvider
     
-    public init(trainerController: TrainerController, setpointCalculator: TrainerSetpointCalculator, settings: SettingsProvider) {
+    public var powerMatchOffsetWatts: Int { powerMatchController.currentOffsetWatts }
+    public var isPowerMatchActive: Bool { powerMatchController.isActive }
+    
+    public init(
+        trainerController: TrainerController,
+        setpointCalculator: TrainerSetpointCalculator,
+        settings: SettingsProvider,
+        powerMatchController: PowerMatchController = PowerMatchController()
+    ) {
         self.trainerController = trainerController
         self.setpointCalculator = setpointCalculator
         self.settings = settings
+        self.powerMatchController = powerMatchController
+    }
+    
+    public func resetPowerMatch() {
+        powerMatchController.reset()
     }
     
     /// Computes the effective FTP used for ERG power targets, optionally scaling for current altitude.
@@ -35,7 +49,10 @@ public class HardwareOrchestrator {
         isFinished: Bool,
         difficultyScale: Double,
         currentHR: Int?,
-        currentAltitude: Double? = nil
+        currentAltitude: Double? = nil,
+        externalPowerWatts: Int? = nil,
+        currentCadenceRPM: Int? = nil,
+        isExternalMeterDistinctFromTrainer: Bool = false
     ) -> (power: Int?, hr: Int?) {
         let ftp = effectiveErgFTP(currentAltitude: currentAltitude)
         let lthr = Double(settings.userLTHR)
@@ -66,7 +83,14 @@ public class HardwareOrchestrator {
                 )
                 
                 if let targetWatts = setpointCalculator.calculate(input: input) {
-                    trainerController.setTargetPower(targetWatts)
+                    let commandedWatts = powerMatchController.adjustTarget(
+                        prescribedWatts: targetWatts,
+                        externalPowerWatts: externalPowerWatts,
+                        cadenceRPM: currentCadenceRPM,
+                        isExternalMeterDistinctFromTrainer: isExternalMeterDistinctFromTrainer,
+                        isEnabled: settings.powerMatchEnabled
+                    )
+                    trainerController.setTargetPower(commandedWatts)
                     return (power: step.targetHeartRatePercent != nil ? targetWatts : targetPower, hr: targetHR)
                 }
             } else {
@@ -81,7 +105,14 @@ public class HardwareOrchestrator {
                 trainerController.setResistanceLevel(resistanceLevel)
                 return (power: nil, hr: nil)
             case .power:
-                trainerController.setTargetPower(manualTargetPower)
+                let commandedWatts = powerMatchController.adjustTarget(
+                    prescribedWatts: manualTargetPower,
+                    externalPowerWatts: externalPowerWatts,
+                    cadenceRPM: currentCadenceRPM,
+                    isExternalMeterDistinctFromTrainer: isExternalMeterDistinctFromTrainer,
+                    isEnabled: settings.powerMatchEnabled
+                )
+                trainerController.setTargetPower(commandedWatts)
                 return (power: manualTargetPower, hr: nil)
             case .heartRate:
                 let targetWatts = setpointCalculator.calculateManualHR(

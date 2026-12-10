@@ -54,6 +54,7 @@ class MockSettingsProvider: SettingsProvider {
     var audioCuesEnabled: Bool = false
     var autoStartOnPedaling: Bool = false
     var scaleErgToAltitude: Bool = false
+    var powerMatchEnabled: Bool = false
     var metricsSettings: MetricsSettings {
         MetricsSettings(userFTP: userFTP, userWeight: userWeight, ftpAltitude: ftpAltitude)
     }
