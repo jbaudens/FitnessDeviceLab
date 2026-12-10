@@ -1,6 +1,6 @@
 import SwiftUI
 
-public enum GraphType: Codable, Identifiable, Hashable {
+public enum GraphType: Codable, Identifiable, Hashable, Sendable {
     case workout
     case dfaAlpha1
     case metric(DataFieldType)
@@ -22,13 +22,38 @@ public enum GraphType: Codable, Identifiable, Hashable {
     }
 }
 
-public struct ActivityProfile: Identifiable, Codable, Hashable {
+public struct ActivityProfile: Identifiable, Codable, Hashable, Sendable {
     public var id = UUID()
     public var name: String
     public var iconName: String
     public var colorName: String
     public var pages: [DataPage]
     public var graphs: [GraphType]
+    
+    /// Curated color options available in the Activity Profile editor.
+    public static let colorPalette: [String] = ["blue", "purple", "green", "orange", "red", "teal", "pink"]
+    
+    /// Curated SF Symbol icon options available in the Activity Profile editor.
+    public static let iconOptions: [String] = [
+        "bicycle",
+        "waveform.path.ecg",
+        "bolt.fill",
+        "flame.fill",
+        "heart.fill",
+        "mountain.2.fill",
+        "gauge.with.needle",
+        "timer"
+    ]
+    
+    public static let defaultProfileID = UUID(uuid: (
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x41, 0x11,
+        0x81, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x01
+    ))
+    
+    public static let dfaAnalysisProfileID = UUID(uuid: (
+        0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x41, 0x11,
+        0x81, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x02
+    ))
     
     public init(id: UUID = UUID(), name: String, iconName: String, colorName: String, pages: [DataPage], graphs: [GraphType]) {
         self.id = id
@@ -39,18 +64,25 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
         self.graphs = graphs
     }
     
-    public var color: Color {
-        switch colorName.lowercased() {
+    public static func color(for name: String) -> Color {
+        switch name.lowercased() {
         case "blue": return .blue
         case "purple": return .purple
         case "green": return .green
         case "orange": return .orange
         case "red": return .red
+        case "teal": return .teal
+        case "pink": return .pink
         default: return .blue
         }
     }
     
+    public var color: Color {
+        Self.color(for: colorName)
+    }
+    
     public static let defaultProfile = ActivityProfile(
+        id: defaultProfileID,
         name: "Cycling",
         iconName: "bicycle",
         colorName: "blue",
@@ -73,6 +105,7 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
     )
     
     public static let dfaAnalysisProfile = ActivityProfile(
+        id: dfaAnalysisProfileID,
         name: "DFA Analysis",
         iconName: "waveform.path.ecg",
         colorName: "purple",
@@ -152,7 +185,7 @@ public struct ActivityProfile: Identifiable, Codable, Hashable {
     )*/
 }
 
-public struct DataPage: Identifiable, Codable, Hashable {
+public struct DataPage: Identifiable, Codable, Hashable, Sendable {
     public var id = UUID()
     public var title: String
     public var fields: [DataFieldType]

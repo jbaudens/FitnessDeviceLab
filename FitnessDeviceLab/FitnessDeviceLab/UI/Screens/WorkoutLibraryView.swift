@@ -3,6 +3,8 @@ import SwiftUI
 struct WorkoutLibraryView: View {
     @State private var viewModel: LibraryViewModel
     @State private var workoutToDelete: StructuredWorkout? = nil
+    @State private var showingImporter = false
+    @State private var importErrorMessage: String? = nil
     let navigationManager: NavigationManager
     
     init(repository: WorkoutRepository, workoutManager: WorkoutSessionManager, settings: SettingsProvider, navigationManager: NavigationManager) {
@@ -63,67 +65,77 @@ struct WorkoutLibraryView: View {
                     .padding(.horizontal)
                 }
                 
-                // Actions: Create & Sort
-                HStack(spacing: 12) {
-                    Button(action: {
-                        navigationManager.navigateToWorkoutEditor()
-                    }) {
-                        Label("Create Workout", systemImage: "plus.square.fill")
-                            .font(.subheadline.bold())
-                            .padding(.horizontal, 4)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                    .accessibilityIdentifier("create_workout_button")
-                    
-                    Menu {
-                        Section("Order") {
-                            Button {
-                                vm.sortAscending = true
-                            } label: {
-                                Label("Ascending", systemImage: vm.sortAscending ? "checkmark" : "")
+                // Actions: Create, Import & Sort
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Button(action: {
+                            navigationManager.navigateToWorkoutEditor()
+                        }) {
+                            Label("Create Workout", systemImage: "plus.square.fill")
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .accessibilityIdentifier("create_workout_button")
+                        
+                        Button(action: {
+                            showingImporter = true
+                        }) {
+                            Label("Import", systemImage: "square.and.arrow.down")
+                                .font(.subheadline.bold())
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("import_workout_button")
+                        .help("Import .zwo, .mrc, or .erg workout files")
+                        
+                        Menu {
+                            Section("Order") {
+                                Button {
+                                    vm.sortAscending = true
+                                } label: {
+                                    Label("Ascending", systemImage: vm.sortAscending ? "checkmark" : "")
+                                }
+                                
+                                Button {
+                                    vm.sortAscending = false
+                                } label: {
+                                    Label("Descending", systemImage: !vm.sortAscending ? "checkmark" : "")
+                                }
                             }
                             
-                            Button {
-                                vm.sortAscending = false
-                            } label: {
-                                Label("Descending", systemImage: !vm.sortAscending ? "checkmark" : "")
-                            }
-                        }
-                        
-                        Section("Sort By") {
-                            ForEach(LibraryViewModel.SortOrder.allCases) { order in
-                                Button {
-                                    vm.sortOrder = order
-                                } label: {
-                                    HStack {
-                                        Text(order.rawValue)
-                                        if vm.sortOrder == order {
-                                            Image(systemName: "checkmark")
+                            Section("Sort By") {
+                                ForEach(LibraryViewModel.SortOrder.allCases) { order in
+                                    Button {
+                                        vm.sortOrder = order
+                                    } label: {
+                                        HStack {
+                                            Text(order.rawValue)
+                                            if vm.sortOrder == order {
+                                                Image(systemName: "checkmark")
+                                            }
                                         }
                                     }
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal.decrease.circle")
+                                Text("Sort: \(vm.sortOrder.rawValue)")
+                                    .font(.subheadline.bold())
+                                Image(systemName: vm.sortAscending ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 10))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.1))
+                            .cornerRadius(8)
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "line.3.horizontal.decrease.circle")
-                            Text("Sort: \(vm.sortOrder.rawValue)")
-                                .font(.subheadline.bold())
-                            Image(systemName: vm.sortAscending ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10))
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.secondary.opacity(0.1))
-                        .cornerRadius(8)
+                        .foregroundColor(.primary)
+                        .accessibilityIdentifier("library_sort_menu")
                     }
-                    .foregroundColor(.primary)
-                    .accessibilityIdentifier("library_sort_menu")
-                    
-                    Spacer()
+                    .padding(.horizontal)
                 }
-                .padding(.horizontal)
             }
             .padding(.vertical, 16)
             .background(Color.secondary.opacity(0.05))
@@ -180,6 +192,35 @@ struct WorkoutLibraryView: View {
         }
         .navigationTitle("Workout Library")
         .searchable(text: $vm.searchText, prompt: "Search workouts...")
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: WorkoutFileCodec.supportedImportContentTypes,
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                do {
+                    let imported = try viewModel.importWorkout(from: url)
+                    navigationManager.navigateToWorkoutDetail(imported)
+                } catch {
+                    importErrorMessage = error.localizedDescription
+                }
+            case .failure(let error):
+                importErrorMessage = error.localizedDescription
+            }
+        }
+        .alert(
+            "Import Failed",
+            isPresented: Binding(
+                get: { importErrorMessage != nil },
+                set: { if !$0 { importErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { importErrorMessage = nil }
+        } message: {
+            Text(importErrorMessage ?? "Could not import the selected workout file.")
+        }
         .confirmationDialog(
             "Delete Workout",
             isPresented: Binding(

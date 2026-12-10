@@ -122,4 +122,20 @@ public class LibraryViewModel {
     public func deleteWorkout(_ workout: StructuredWorkout) {
         repository.delete(workout)
     }
+    
+    /// Imports a `.zwo`, `.mrc`, or `.erg` workout file from disk and adds it to the library.
+    @discardableResult
+    public func importWorkout(from url: URL) throws -> StructuredWorkout {
+        let workout = try WorkoutFileCodec.parse(url: url, userFTP: settings.userFTP)
+        repository.add(workout)
+        return workout
+    }
+    
+    /// Imports a `.zwo`, `.mrc`, or `.erg` workout payload from memory and adds it to the library.
+    @discardableResult
+    public func importWorkout(data: Data, fileName: String) throws -> StructuredWorkout {
+        let workout = try WorkoutFileCodec.parse(data: data, fileName: fileName, userFTP: settings.userFTP)
+        repository.add(workout)
+        return workout
+    }
 }

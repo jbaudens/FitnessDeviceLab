@@ -9,6 +9,7 @@ struct FitnessDeviceLabApp: App {
     @State private var errorManager: ErrorManager
     @State private var navigationManager = NavigationManager()
     @State private var workoutRepository: WorkoutRepository
+    @State private var profileRepository: ActivityProfileRepository
     
     @State private var devicesViewModel: DevicesViewModel
     @State private var workoutPlayerViewModel: WorkoutPlayerViewModel
@@ -26,6 +27,7 @@ struct FitnessDeviceLabApp: App {
         let error = ErrorManager()
         let settings: SettingsManager
         let repository: WorkoutRepository
+        let profiles: ActivityProfileRepository
         let location: any LocationProvider
         let timer: SessionTimer
         let bluetooth: BluetoothManager
@@ -52,6 +54,12 @@ struct FitnessDeviceLabApp: App {
                 storageKey: "com.fitnessdevicelab.workouts.\(suiteName)",
                 userDefaults: isolatedDefaults
             )
+            let profilesURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FitnessDeviceLabProfiles-\(suiteName).json")
+            if isUnitTestHost || args.contains("-ResetState") {
+                try? FileManager.default.removeItem(at: profilesURL)
+            }
+            profiles = ActivityProfileRepository.createForTesting(fileURL: profilesURL)
             location = NoOpLocationProvider()
             timer = SessionTimer(autoStartSystemTimer: isUITesting)
             bluetooth = BluetoothManager(
@@ -76,6 +84,7 @@ struct FitnessDeviceLabApp: App {
         } else {
             settings = SettingsManager()
             repository = .shared
+            profiles = .shared
             location = LocationManager()
             timer = SessionTimer()
             bluetooth = BluetoothManager(settings: settings, errorManager: error)
@@ -103,6 +112,7 @@ struct FitnessDeviceLabApp: App {
         self._workoutManager = State(initialValue: workout)
         self._bluetoothManager = State(initialValue: bluetooth)
         self._workoutRepository = State(initialValue: repository)
+        self._profileRepository = State(initialValue: profiles)
         
         self._devicesViewModel = State(initialValue: DevicesViewModel(bluetoothManager: bluetooth))
         self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(
@@ -124,7 +134,8 @@ struct FitnessDeviceLabApp: App {
                 historyViewModel: historyViewModel,
                 workoutManager: workoutManager,
                 settingsManager: settingsManager,
-                workoutRepository: workoutRepository
+                workoutRepository: workoutRepository,
+                profileRepository: profileRepository
             )
             .environment(errorManager)
         }
