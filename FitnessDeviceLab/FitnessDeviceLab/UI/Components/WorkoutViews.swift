@@ -632,9 +632,9 @@ struct GraphFactoryView: View {
                 if let workout = workoutManager.selectedWorkout {
                     WorkoutGraphView(
                         workout: workout,
-                        userFTP: settings.userFTP,
+                        userFTP: workoutManager.effectiveErgFTP,
                         userLTHR: Double(settings.userLTHR),
-                        elapsedTime: workoutManager.workoutElapsedTime,
+                        elapsedTime: workoutManager.effectiveWorkoutTime,
                         recorder: recorder,
                         chartPoints: chartPoints,
                         sessionStartTime: workoutManager.sessionStartTime,

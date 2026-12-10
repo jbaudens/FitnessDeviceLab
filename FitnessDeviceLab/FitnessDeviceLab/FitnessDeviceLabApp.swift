@@ -92,7 +92,8 @@ struct FitnessDeviceLabApp: App {
             sessionTimer: timer,
             recorderA: recorderA,
             recorderB: recorderB,
-            errorManager: error
+            errorManager: error,
+            recoveryStore: shouldIsolate ? nil : .shared
         )
         
         self.locationProvider = location
