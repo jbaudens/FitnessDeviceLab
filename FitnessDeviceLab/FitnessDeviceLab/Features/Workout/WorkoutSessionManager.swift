@@ -36,6 +36,12 @@ public class WorkoutSessionManager {
     
     public var sessionStartTime: Date?
     public var workoutElapsedTime: TimeInterval { sessionTimer.elapsedTime }
+    /// Offset applied when skipping, rewinding, or restarting structured workout steps.
+    public var workoutTimeOffset: TimeInterval = 0
+    /// Effective position along the structured workout timeline (accounts for step jumps).
+    public var effectiveWorkoutTime: TimeInterval {
+        max(0, workoutElapsedTime + workoutTimeOffset)
+    }
     private var lastRecordedElapsedTime: TimeInterval = 0
     
     public var activeProfile: ActivityProfile = .defaultProfile
@@ -117,6 +123,7 @@ public class WorkoutSessionManager {
         
         sessionTimer.reset()
         sessionStartTime = nil
+        workoutTimeOffset = 0
         lastRecordedElapsedTime = 0
         currentStepIndex = 0
         timeInStep = 0
@@ -151,6 +158,7 @@ public class WorkoutSessionManager {
         isRecording = false
         isPaused = false
         sessionStartTime = nil
+        workoutTimeOffset = 0
         lastRecordedElapsedTime = 0
         currentStepIndex = 0
         timeInStep = 0
@@ -263,6 +271,76 @@ public class WorkoutSessionManager {
         return trainerController.trainer?.supportsPowerControl ?? false
     }
     
+    /// Current altitude from location provider or manual settings override.
+    public var currentEffectiveAltitude: Double? {
+        locationProvider.currentAltitude ?? settings.altitudeOverride
+    }
+    
+    /// Effective FTP currently applied to structured ERG targets.
+    public var effectiveErgFTP: Double {
+        hardwareOrchestrator.effectiveErgFTP(currentAltitude: currentEffectiveAltitude)
+    }
+    
+    /// True when ERG targets are actively scaled away from `settings.userFTP` due to altitude.
+    public var isAltitudeErgScalingActive: Bool {
+        guard settings.scaleErgToAltitude else { return false }
+        return abs(effectiveErgFTP - settings.userFTP) >= 1.0
+    }
+    
+    public var canSkipStep: Bool {
+        guard let workout = selectedWorkout, !workout.steps.isEmpty else { return false }
+        return currentStepIndex < workout.steps.count - 1
+    }
+    
+    public var canRestartOrGoPreviousStep: Bool {
+        guard let workout = selectedWorkout, !workout.steps.isEmpty else { return false }
+        return currentStepIndex > 0 || timeInStep > 1.0
+    }
+    
+    /// Jumps immediately to the start of the next step in the active structured workout.
+    public func skipCurrentStep() {
+        guard let workout = selectedWorkout, currentStepIndex < workout.steps.count - 1 else { return }
+        jumpToStep(index: currentStepIndex + 1, in: workout)
+    }
+    
+    /// Restarts the current step if more than 5 seconds have elapsed, or jumps to the previous step otherwise.
+    public func previousOrRestartStep() {
+        guard let workout = selectedWorkout, !workout.steps.isEmpty else { return }
+        let targetIndex = (timeInStep > 5.0 || currentStepIndex == 0) ? currentStepIndex : (currentStepIndex - 1)
+        jumpToStep(index: targetIndex, in: workout)
+    }
+    
+    /// Extends the active structured workout step by `seconds` (default +60s).
+    public func extendCurrentStep(by seconds: TimeInterval = 60) {
+        guard seconds > 0, let workout = selectedWorkout, currentStepIndex < workout.steps.count else { return }
+        var updatedSteps = workout.steps
+        updatedSteps[currentStepIndex].duration += seconds
+        selectedWorkout = StructuredWorkout(
+            id: workout.id,
+            name: workout.name,
+            description: workout.description,
+            steps: updatedSteps
+        )
+        WorkoutFeedback.adjustment()
+    }
+    
+    private func jumpToStep(index targetIndex: Int, in workout: StructuredWorkout) {
+        guard targetIndex >= 0, targetIndex < workout.steps.count else { return }
+        let targetStartTime = workout.steps.prefix(targetIndex).reduce(0.0) { $0 + $1.duration }
+        workoutTimeOffset = targetStartTime - workoutElapsedTime
+        lastCountdownSecond = nil
+        setpointCalculator.resetTiming()
+        
+        let output = stateMachine.update(elapsedTime: effectiveWorkoutTime, workout: workout)
+        currentStepIndex = output.stepIndex
+        timeInStep = output.timeInStep
+        
+        if isRecording && !isPaused {
+            lapManager.startNewLap(type: output.currentStep?.type ?? .work, at: currentNominalTime())
+        }
+        WorkoutFeedback.stepTransition(audioEnabled: settings.audioCuesEnabled)
+    }
+    
     @MainActor
     private func tick() {
         let currentTime = now()
@@ -303,7 +381,7 @@ public class WorkoutSessionManager {
             lapManager.recordTick(delta: delta > 0 ? delta : 1.0)
         }
         
-        let output = stateMachine.update(elapsedTime: workoutElapsedTime, workout: selectedWorkout)
+        let output = stateMachine.update(elapsedTime: effectiveWorkoutTime, workout: selectedWorkout)
         currentStepIndex = output.stepIndex
         timeInStep = output.timeInStep
         
@@ -358,7 +436,8 @@ public class WorkoutSessionManager {
             timeInStep: output.timeInStep,
             isFinished: output.isFinished,
             difficultyScale: workoutDifficultyScale,
-            currentHR: currentHR
+            currentHR: currentHR,
+            currentAltitude: altitude
         )
         
         currentTargetPower = hOutput.power

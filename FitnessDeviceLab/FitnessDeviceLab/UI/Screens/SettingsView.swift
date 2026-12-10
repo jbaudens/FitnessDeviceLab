@@ -214,6 +214,17 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
         }
+        Divider()
+        Toggle(isOn: $settings.scaleErgToAltitude) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Scale ERG to Local Altitude")
+                    .font(.subheadline.weight(.medium))
+                Text("Adjust structured ERG power targets using your altitude-adjusted local FTP")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .accessibilityIdentifier("settings_scale_erg_altitude_toggle")
     }
     
     @ViewBuilder
