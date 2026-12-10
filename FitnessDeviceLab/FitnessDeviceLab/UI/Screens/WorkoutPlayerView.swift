@@ -275,6 +275,9 @@ struct WorkoutPlayerContentView: View {
                 viewModel.workoutManager.activeProfile = matching
             }
         }
+        .task {
+            await viewModel.workoutManager.checkForPendingRecovery()
+        }
         .onChange(of: connectedPeripheralIDs) { oldIDs, newIDs in
             if newIDs.count > oldIDs.count {
                 viewModel.allowAutoAssignAgain()
@@ -306,9 +309,62 @@ struct WorkoutPlayerContentView: View {
                     .padding(.top, 8)
                 }
                 
-                SessionSummaryCard(files: viewModel.workoutManager.exportedFiles, engine: selectedRecorder.engine)
+                let summaryDuration = {
+                    let lapSum = viewModel.workoutManager.laps.reduce(0.0) { $0 + $1.duration }
+                    return lapSum > 0 ? lapSum : viewModel.workoutManager.workoutElapsedTime
+                }()
+                let summaryWorkKJ = SessionHistoryStore.computeWorkKJ(from: selectedRecorder.trackpoints)
+                
+                SessionSummaryCard(
+                    files: viewModel.workoutManager.exportedFiles,
+                    engine: selectedRecorder.engine,
+                    durationSeconds: summaryDuration > 0 ? summaryDuration : nil,
+                    workKJ: summaryWorkKJ,
+                    unitSystem: viewModel.settings.unitSystem
+                )
                     .padding(.horizontal)
                     .accessibilityIdentifier("session_summary_card")
+                
+                if viewModel.isHealthKitAvailable {
+                    VStack(spacing: 6) {
+                        Button {
+                            Task { await viewModel.saveCurrentSessionToHealthKit() }
+                        } label: {
+                            if viewModel.isSavingToHealthKit {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Saving to Apple Health...")
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                            } else if viewModel.healthKitExportResult == .saved {
+                                Label("Saved to Apple Health", systemImage: "heart.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            } else {
+                                Label("Save to Apple Health", systemImage: "heart.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(viewModel.healthKitExportResult == .saved ? .green : .pink)
+                        .disabled(viewModel.isSavingToHealthKit || viewModel.healthKitExportResult == .saved)
+                        .padding(.horizontal)
+                        .accessibilityIdentifier("save_to_apple_health_button")
+                        
+                        if case .failed(let message) = viewModel.healthKitExportResult {
+                            Text(message)
+                                .font(.caption2)
+                                .foregroundColor(.red)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        }
+                    }
+                }
                 
                 if bothActive {
                     Button {
@@ -463,6 +519,10 @@ struct WorkoutPlayerContentView: View {
     private var setupView: some View {
         ScrollView {
             VStack(spacing: 24) {
+                if let recovery = viewModel.workoutManager.pendingRecoverySnapshot {
+                    recoveryBanner(snapshot: recovery)
+                }
+                
                 if viewModel.availableHRSensors.isEmpty && viewModel.availablePowerSensors.isEmpty && viewModel.availableCadenceSensors.isEmpty {
                     emptySensorsView
                 } else {
@@ -472,6 +532,57 @@ struct WorkoutPlayerContentView: View {
             .padding()
         }
         .navigationTitle("New Session")
+    }
+    
+    private func recoveryBanner(snapshot: SessionRecoverySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .font(.title3)
+                    .foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Interrupted Session Found")
+                        .font(.subheadline.weight(.bold))
+                    Text("\(snapshot.workoutName) · \(viewModel.formatDuration(snapshot.durationSeconds)) (\(snapshot.totalTrackpoints) samples)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+            }
+            
+            HStack(spacing: 10) {
+                Button {
+                    Task { await viewModel.workoutManager.recoverPendingSession() }
+                } label: {
+                    Label("Recover & Export", systemImage: "square.and.arrow.up")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .accessibilityIdentifier("recover_session_button")
+                
+                Button(role: .destructive) {
+                    Task { await viewModel.workoutManager.discardPendingRecovery() }
+                } label: {
+                    Text("Discard")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("discard_recovery_button")
+            }
+        }
+        .padding()
+        .background(Color.orange.opacity(0.1))
+        .cornerRadius(16)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.orange.opacity(0.3), lineWidth: 1)
+        )
+        .accessibilityIdentifier("session_recovery_banner")
     }
     
     private var emptySensorsView: some View {

@@ -39,18 +39,86 @@ public struct ComparisonSummary {
     public let avgPowerB: Double
     public let maxPowerA: Int
     public let maxPowerB: Int
+    /// Mean absolute error (watts) between Set A and Set B.
     public let avgDelta: Double
+    /// Signed mean bias (Set A − Set B, watts). Positive means Set A reads higher than Set B.
+    public let meanBias: Double
+    /// Signed percentage bias `(avgPowerA − avgPowerB) / avgPowerB * 100`.
+    public let meanBiasPercent: Double
+    /// Root-mean-square error (watts) across aligned pairs.
+    public let rmse: Double
+    /// Ordinary least-squares slope of `powerA` regressed on `powerB` (1.00 = ideal scaling).
+    public let slope: Double
+    /// Coefficient of determination (`R²`, 0...1) measuring linear agreement between Set A and Set B.
+    public let rSquared: Double
     public let maxDelta: Int
     public let totalPoints: Int
     public let divergencePoints: Int 
     public let detectedIntervals: [DetectedInterval]
+    
+    public init(
+        avgPowerA: Double,
+        avgPowerB: Double,
+        maxPowerA: Int,
+        maxPowerB: Int,
+        avgDelta: Double,
+        meanBias: Double = 0,
+        meanBiasPercent: Double = 0,
+        rmse: Double = 0,
+        slope: Double = 1.0,
+        rSquared: Double = 1.0,
+        maxDelta: Int,
+        totalPoints: Int,
+        divergencePoints: Int,
+        detectedIntervals: [DetectedInterval]
+    ) {
+        self.avgPowerA = avgPowerA
+        self.avgPowerB = avgPowerB
+        self.maxPowerA = maxPowerA
+        self.maxPowerB = maxPowerB
+        self.avgDelta = avgDelta
+        self.meanBias = meanBias
+        self.meanBiasPercent = meanBiasPercent
+        self.rmse = rmse
+        self.slope = slope
+        self.rSquared = rSquared
+        self.maxDelta = maxDelta
+        self.totalPoints = totalPoints
+        self.divergencePoints = divergencePoints
+        self.detectedIntervals = detectedIntervals
+    }
 }
 
 public class PowerComparisonEngine {
     
-    public static func alignAndCompare(pointsA: [Trackpoint], pointsB: [Trackpoint]) -> [ComparisonPoint] {
+    /// Aligns Set A and Set B on a 1-second grid, optionally shifting Set B timestamps by `timeShiftSeconds`
+    /// to compensate for BLE broadcast lag between power meters.
+    public static func alignAndCompare(
+        pointsA: [Trackpoint],
+        pointsB: [Trackpoint],
+        timeShiftSeconds: Int = 0
+    ) -> [ComparisonPoint] {
         let sortedA = pointsA.sorted { $0.time < $1.time }
-        let sortedB = pointsB.sorted { $0.time < $1.time }
+        let sortedB: [Trackpoint]
+        if timeShiftSeconds == 0 {
+            sortedB = pointsB.sorted { $0.time < $1.time }
+        } else {
+            let shift = TimeInterval(timeShiftSeconds)
+            sortedB = pointsB.sorted { $0.time < $1.time }.map { pt in
+                Trackpoint(
+                    id: pt.id,
+                    time: pt.time.addingTimeInterval(shift),
+                    hr: pt.hr,
+                    power: pt.power,
+                    cadence: pt.cadence,
+                    altitude: pt.altitude,
+                    speed: pt.speed,
+                    powerBalance: pt.powerBalance,
+                    dfaAlpha1: pt.dfaAlpha1,
+                    rrIntervals: pt.rrIntervals
+                )
+            }
+        }
         
         guard let startA = sortedA.first?.time, let startB = sortedB.first?.time,
               let endA = sortedA.last?.time, let endB = sortedB.last?.time else {
@@ -98,7 +166,31 @@ public class PowerComparisonEngine {
         let maxB = validPairs.map { $0.b }.max() ?? 0
         
         let avgDelta = validPairs.map { Double(abs($0.delta)) }.reduce(0, +) / count
+        let meanBias = validPairs.map { Double($0.delta) }.reduce(0, +) / count
+        let meanBiasPercent = avgB > 0 ? ((avgA - avgB) / avgB) * 100.0 : 0.0
+        let mse = validPairs.map { Double($0.delta * $0.delta) }.reduce(0, +) / count
+        let rmse = sqrt(mse)
         let maxDelta = validPairs.map { abs($0.delta) }.max() ?? 0
+        
+        // Linear regression: A = slope * B + intercept, plus R²
+        var sumXX = 0.0
+        var sumYY = 0.0
+        var sumXY = 0.0
+        for pair in validPairs {
+            let dx = Double(pair.b) - avgB
+            let dy = Double(pair.a) - avgA
+            sumXX += dx * dx
+            sumYY += dy * dy
+            sumXY += dx * dy
+        }
+        let slope = sumXX > 1e-6 ? (sumXY / sumXX) : 1.0
+        let rSquared: Double
+        if sumXX > 1e-6 && sumYY > 1e-6 {
+            let r = sumXY / sqrt(sumXX * sumYY)
+            rSquared = min(1.0, max(0.0, r * r))
+        } else {
+            rSquared = rmse < 1.0 ? 1.0 : 0.0
+        }
         
         let divergenceCount = validPairs.filter { abs($0.percentDelta) > 5.0 }.count
         
@@ -110,11 +202,54 @@ public class PowerComparisonEngine {
             maxPowerA: maxA,
             maxPowerB: maxB,
             avgDelta: avgDelta,
+            meanBias: meanBias,
+            meanBiasPercent: meanBiasPercent,
+            rmse: rmse,
+            slope: slope,
+            rSquared: rSquared,
             maxDelta: maxDelta,
             totalPoints: validPairs.count,
             divergencePoints: divergenceCount,
             detectedIntervals: intervals
         )
+    }
+    
+    /// Searches integer second shifts in `range` to find the offset for Series B that minimizes power RMSE.
+    public static func findOptimalTimeShift(
+        pointsA: [Trackpoint],
+        pointsB: [Trackpoint],
+        range: ClosedRange<Int> = -3...3
+    ) -> Int {
+        var bestShift = 0
+        var bestRMSE = Double.infinity
+        
+        for shift in range {
+            let aligned = alignAndCompare(pointsA: pointsA, pointsB: pointsB, timeShiftSeconds: shift)
+            let valid = aligned.compactMap { $0.delta }
+            guard valid.count >= 5 else { continue }
+            let rmse = sqrt(valid.map { Double($0 * $0) }.reduce(0, +) / Double(valid.count))
+            // Slight tie-breaker favoring smaller absolute shift when RMSE is essentially tied
+            if rmse < bestRMSE - 0.05 || (abs(rmse - bestRMSE) <= 0.05 && abs(shift) < abs(bestShift)) {
+                bestRMSE = rmse
+                bestShift = shift
+            }
+        }
+        return bestShift
+    }
+    
+    /// Serializes aligned dual-power comparison samples to CSV for external spreadsheet/lab analysis.
+    public static func exportCSV(points: [ComparisonPoint]) -> String {
+        let iso = ISO8601DateFormatter()
+        var lines: [String] = ["elapsed_s,timestamp,power_a_w,power_b_w,delta_w,percent_delta"]
+        lines.reserveCapacity(points.count + 1)
+        for pt in points {
+            let pA = pt.powerA.map(String.init) ?? ""
+            let pB = pt.powerB.map(String.init) ?? ""
+            let delta = pt.delta.map(String.init) ?? ""
+            let pct = pt.percentDelta.map { String(format: "%.2f", $0) } ?? ""
+            lines.append("\(Int(round(pt.elapsedSeconds))),\(iso.string(from: pt.timestamp)),\(pA),\(pB),\(delta),\(pct)")
+        }
+        return lines.joined(separator: "\n")
     }
     
     public static func detectIntervals(in points: [ComparisonPoint]) -> [DetectedInterval] {

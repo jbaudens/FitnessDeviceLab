@@ -13,6 +13,30 @@ class PowerMeterHandler {
     /// Duration without a new crank revolution after which cadence drops to 0 RPM (coasting).
     internal let coastingTimeout: TimeInterval = 3.0
     
+    /// BLE Cycling Power Control Point (0x2A66) OpCode 0x0C: Start Manual Offset Compensation (Zero-Offset Calibration).
+    internal static let startManualZeroOffsetCommand = Data([0x0C])
+    
+    /// Parses a Cycling Power Control Point (0x2A66) indication/notification payload.
+    /// Format: `[0x20 (Response Code), requestOpCode, responseValue, optional Int16 little-endian offset]`.
+    internal func parseControlPointResponse(_ data: Data) -> CalibrationState? {
+        guard data.count >= 3, data[0] == 0x20, data[1] == 0x0C else { return nil }
+        switch data[2] {
+        case 0x01: // Success
+            if data.count >= 5 {
+                let raw = UInt16(data[3]) | (UInt16(data[4]) << 8)
+                let offset = Int(Int16(bitPattern: raw))
+                return .succeeded(offset: offset)
+            }
+            return .succeeded(offset: nil)
+        case 0x02:
+            return .failed("Calibration not supported by this sensor")
+        case 0x03:
+            return .failed("Invalid calibration parameter")
+        default:
+            return .failed("Calibration failed — stop pedaling and retry")
+        }
+    }
+    
     /// Resets differential crank tracking state (e.g., on peripheral disconnect).
     func reset() {
         lastCrankRevs = nil

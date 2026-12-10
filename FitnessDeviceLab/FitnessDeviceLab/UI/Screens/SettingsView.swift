@@ -214,6 +214,28 @@ struct SettingsView: View {
                     .foregroundColor(.secondary)
             }
         }
+        Divider()
+        Toggle(isOn: $settings.scaleErgToAltitude) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Scale ERG to Local Altitude")
+                    .font(.subheadline.weight(.medium))
+                Text("Adjust structured ERG power targets using your altitude-adjusted local FTP")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .accessibilityIdentifier("settings_scale_erg_altitude_toggle")
+        Divider()
+        Toggle(isOn: $settings.powerMatchEnabled) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("PowerMatch (External Power Meter)")
+                    .font(.subheadline.weight(.medium))
+                Text("Adjust smart trainer ERG offset to match your Set A external power meter")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .accessibilityIdentifier("settings_powermatch_toggle")
     }
     
     @ViewBuilder

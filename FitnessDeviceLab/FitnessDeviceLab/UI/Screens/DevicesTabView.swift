@@ -212,6 +212,10 @@ struct PeripheralCardView: View {
                     
                     Spacer()
                     
+                    if peripheral.supportsCalibration {
+                        calibrationControl(for: peripheral)
+                    }
+                    
                     if let disc = peripheral as? DiscoveredPeripheral, let battery = disc.batteryLevel {
                         VStack(spacing: 2) {
                             Image(systemName: batteryIconName(for: battery))
@@ -235,6 +239,44 @@ struct PeripheralCardView: View {
         .shadow(color: Color.black.opacity(0.03), radius: 2, x: 0, y: 2)
     }
 
+    @ViewBuilder
+    private func calibrationControl(for peripheral: any SensorPeripheral) -> some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Button {
+                peripheral.requestZeroOffsetCalibration()
+            } label: {
+                if case .calibrating = peripheral.calibrationState {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Zeroing...")
+                    }
+                    .font(.caption2.weight(.bold))
+                } else {
+                    Label("Calibrate", systemImage: "scope")
+                        .font(.caption2.weight(.bold))
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(peripheral.calibrationState == .calibrating)
+            .accessibilityIdentifier("calibrate_button_\(peripheral.name.replacingOccurrences(of: " ", with: "_").lowercased())")
+            
+            switch peripheral.calibrationState {
+            case .succeeded(let offset):
+                Text(offset.map { "Zero: \($0)" } ?? "Calibrated")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.green)
+            case .failed(let message):
+                Text(message)
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                    .lineLimit(1)
+            case .idle, .calibrating:
+                EmptyView()
+            }
+        }
+    }
+    
     private func batteryIconName(for level: Int) -> String {
         switch level {
         case 88...100: return "battery.100"

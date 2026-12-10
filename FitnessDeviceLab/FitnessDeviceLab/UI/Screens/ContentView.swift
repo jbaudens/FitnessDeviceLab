@@ -5,6 +5,7 @@ struct ContentView: View {
     @Bindable var navigationManager: NavigationManager
     @Bindable var devicesViewModel: DevicesViewModel
     @Bindable var workoutPlayerViewModel: WorkoutPlayerViewModel
+    @Bindable var historyViewModel: HistoryViewModel
     
     let workoutManager: WorkoutSessionManager
     let settingsManager: SettingsManager
@@ -130,7 +131,17 @@ struct ContentView: View {
             .tag(AppTab.workout)
             .accessibilityIdentifier("tab_workout")
 
-            // Tab 4: Settings
+            // Tab 4: History
+            NavigationStack {
+                HistoryTabView(viewModel: historyViewModel)
+            }
+            .tabItem {
+                Label("History", systemImage: "clock.arrow.circlepath")
+            }
+            .tag(AppTab.history)
+            .accessibilityIdentifier("tab_history")
+
+            // Tab 5: Settings
             NavigationStack {
                 SettingsView(settings: settingsManager)
             }
@@ -180,6 +191,10 @@ struct ContentView: View {
                     profileRepository: profileRepository,
                     onNavigateToDevices: { navigationManager.selectedTab = .devices }
                 )
+            }
+        case .history:
+            NavigationStack {
+                HistoryTabView(viewModel: historyViewModel)
             }
         case .settings:
             NavigationStack {
@@ -270,12 +285,14 @@ struct IdentifiableError: Identifiable {
     
     let devicesVM = DevicesViewModel(bluetoothManager: bluetooth)
     let workoutVM = WorkoutPlayerViewModel(workoutManager: manager, bluetoothManager: bluetooth, settings: settings)
+    let historyVM = HistoryViewModel(historyStore: SessionHistoryStore.shared, settings: settings)
     let navigationManager = NavigationManager()
     
     ContentView(
         navigationManager: navigationManager,
         devicesViewModel: devicesVM,
         workoutPlayerViewModel: workoutVM,
+        historyViewModel: historyVM,
         workoutManager: manager,
         settingsManager: settings
     )
