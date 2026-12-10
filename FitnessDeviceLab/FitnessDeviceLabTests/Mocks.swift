@@ -53,6 +53,7 @@ class MockSettingsProvider: SettingsProvider {
     var unitSystem: UnitSystem = .metric
     var audioCuesEnabled: Bool = false
     var autoStartOnPedaling: Bool = false
+    var powerMatchEnabled: Bool = false
     var metricsSettings: MetricsSettings {
         MetricsSettings(userFTP: userFTP, userWeight: userWeight, ftpAltitude: ftpAltitude)
     }

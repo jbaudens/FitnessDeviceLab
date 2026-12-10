@@ -20,6 +20,13 @@ public class SimulatedPeripheral: NSObject, SensorPeripheral, HeartRateProviding
     
     public var supportsPowerControl: Bool { true }
     public var supportsResistanceControl: Bool { true }
+    public var supportsCalibration: Bool { capabilities.contains(.cyclingPower) }
+    public var calibrationState: CalibrationState = .idle
+    
+    public func requestZeroOffsetCalibration() {
+        guard isConnected, supportsCalibration else { return }
+        calibrationState = .succeeded(offset: 512)
+    }
     
     public var capabilities: Set<DeviceCapability> = [.heartRate, .cyclingPower, .cadence, .fitnessMachine]
     

@@ -101,6 +101,7 @@ public class WorkoutSessionManager {
         self.trainerController.trainer = control
         
         setpointCalculator.reset()
+        hardwareOrchestrator.resetPowerMatch()
         trainerController.reset()
         lapManager.reset()
         stateMachine.reset()
@@ -150,6 +151,7 @@ public class WorkoutSessionManager {
         recorderB.isRecording = false
         
         setpointCalculator.reset()
+        hardwareOrchestrator.resetPowerMatch()
         trainerController.reset()
         lapManager.reset()
         stateMachine.reset()
@@ -250,6 +252,12 @@ public class WorkoutSessionManager {
         return trainerController.trainer?.supportsPowerControl ?? false
     }
     
+    /// Current closed-loop PowerMatch offset (watts) applied to the trainer.
+    public var powerMatchOffsetWatts: Int { hardwareOrchestrator.powerMatchOffsetWatts }
+    
+    /// True when PowerMatch is actively controlling the trainer using a distinct Set A external power meter.
+    public var isPowerMatchActive: Bool { hardwareOrchestrator.isPowerMatchActive }
+    
     @MainActor
     private func tick() {
         let currentTime = now()
@@ -324,6 +332,10 @@ public class WorkoutSessionManager {
         
         let primaryHRSource = recorderA.hrSource ?? recorderB.hrSource
         let currentHR = primaryHRSource?.heartRate
+        let externalPowerSource = recorderA.powerSource
+        let trainerID = trainerController.trainer?.id
+        let isDistinctExternalMeter = (externalPowerSource != nil && trainerID != nil && externalPowerSource?.id != trainerID)
+        let currentCadence = recorderA.cadenceSource?.cadence ?? recorderB.cadenceSource?.cadence
         let hOutput = hardwareOrchestrator.update(
             selectedWorkout: selectedWorkout,
             freeRideMode: freeRideControlMode,
@@ -336,7 +348,10 @@ public class WorkoutSessionManager {
             timeInStep: output.timeInStep,
             isFinished: output.isFinished,
             difficultyScale: workoutDifficultyScale,
-            currentHR: currentHR
+            currentHR: currentHR,
+            externalPowerWatts: externalPowerSource?.cyclingPower,
+            currentCadenceRPM: currentCadence,
+            isExternalMeterDistinctFromTrainer: isDistinctExternalMeter
         )
         
         currentTargetPower = hOutput.power

@@ -13,7 +13,12 @@ public protocol SettingsProvider: AnyObject, Observation.Observable {
     var unitSystem: UnitSystem { get }
     var audioCuesEnabled: Bool { get }
     var autoStartOnPedaling: Bool { get }
+    var powerMatchEnabled: Bool { get }
     var metricsSettings: MetricsSettings { get }
+}
+
+public extension SettingsProvider {
+    var powerMatchEnabled: Bool { false }
 }
 
 @Observable
@@ -109,6 +114,12 @@ public class SettingsManager: SettingsProvider {
         }
     }
 
+    public var powerMatchEnabled: Bool {
+        didSet {
+            defaults.set(powerMatchEnabled, forKey: "powerMatchEnabled")
+        }
+    }
+
     public var metricsSettings: MetricsSettings {
         MetricsSettings(userFTP: userFTP, userWeight: userWeight, ftpAltitude: ftpAltitude)
     }
@@ -125,6 +136,7 @@ public class SettingsManager: SettingsProvider {
     public func setUnitSystem(_ value: UnitSystem) { unitSystem = value }
     public func setAudioCuesEnabled(_ value: Bool) { audioCuesEnabled = value }
     public func setAutoStartOnPedaling(_ value: Bool) { autoStartOnPedaling = value }
+    public func setPowerMatchEnabled(_ value: Bool) { powerMatchEnabled = value }
 
     public init(defaults: UserDefaults = .standard, secretStore: any SecretStoring = KeychainSecretStore()) {
         self.defaults = defaults
@@ -159,5 +171,6 @@ public class SettingsManager: SettingsProvider {
         }
         
         self.autoStartOnPedaling = defaults.bool(forKey: "autoStartOnPedaling")
+        self.powerMatchEnabled = defaults.bool(forKey: "powerMatchEnabled")
     }
 }

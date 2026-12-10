@@ -11,6 +11,8 @@ struct DualPowerComparisonView: View {
     @State private var selectedTab: Int = 0
     @State private var selectedMetric: ComparisonMetric = .power
     @State private var hrComparisonPoints: [HRComparisonPoint] = []
+    @State private var timeShiftSeconds: Int = 0
+    @State private var csvExportURL: URL? = nil
     @Environment(\.dismiss) private var dismiss
     
     enum ComparisonMetric: String, CaseIterable, Identifiable {
@@ -84,6 +86,14 @@ struct DualPowerComparisonView: View {
             .navigationTitle(selectedMetric == .power ? "Dual Power Lab" : "Dual HR Lab")
             .inlineNavigationBarTitle()
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if let csvURL = csvExportURL {
+                        ShareLink(item: csvURL) {
+                            Label("CSV", systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("dual_comparison_export_csv_button")
+                    }
+                }
                 ToolbarItem(placement: .adaptiveTrailing) {
                     Button("Done") { dismiss() }
                         .accessibilityIdentifier("dual_comparison_done_button")
@@ -92,18 +102,82 @@ struct DualPowerComparisonView: View {
             .onAppear {
                 generateComparison()
             }
+            .onChange(of: timeShiftSeconds) { _, _ in
+                generateComparison()
+            }
         }
     }
     
     private func generateComparison() {
         let points = PowerComparisonEngine.alignAndCompare(
             pointsA: recorderA.trackpoints,
-            pointsB: recorderB.trackpoints
+            pointsB: recorderB.trackpoints,
+            timeShiftSeconds: timeShiftSeconds
         )
         self.comparisonPoints = points
         self.chartComparisonPoints = downsampleComparison(points, maxPoints: 400)
         self.summary = PowerComparisonEngine.summarize(points: points)
         self.hrComparisonPoints = buildHRComparisonPoints()
+        self.csvExportURL = writeComparisonCSV(points: points)
+    }
+    
+    private func writeComparisonCSV(points: [ComparisonPoint]) -> URL? {
+        guard !points.isEmpty else { return nil }
+        let csv = PowerComparisonEngine.exportCSV(points: points)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DualPowerComparison.csv")
+        try? Data(csv.utf8).write(to: url, options: .atomic)
+        return url
+    }
+    
+    private var timeAlignmentBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("TIME ALIGNMENT (SET B)")
+                    .font(.caption2.weight(.black))
+                    .foregroundColor(.secondary)
+                Text(timeShiftSeconds == 0 ? "No shift (0s)" : String(format: "%+ds shift", timeShiftSeconds))
+                    .font(.caption.weight(.bold))
+                    .monospacedDigit()
+            }
+            
+            Spacer()
+            
+            HStack(spacing: 6) {
+                Button {
+                    timeShiftSeconds = max(-3, timeShiftSeconds - 1)
+                } label: {
+                    Image(systemName: "minus")
+                        .frame(width: 30, height: 28)
+                }
+                .buttonStyle(.bordered)
+                .disabled(timeShiftSeconds <= -3)
+                .accessibilityLabel("Shift Set B earlier by 1 second")
+                
+                Button {
+                    timeShiftSeconds = min(3, timeShiftSeconds + 1)
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 30, height: 28)
+                }
+                .buttonStyle(.bordered)
+                .disabled(timeShiftSeconds >= 3)
+                .accessibilityLabel("Shift Set B later by 1 second")
+                
+                Button("Auto-Align") {
+                    timeShiftSeconds = PowerComparisonEngine.findOptimalTimeShift(
+                        pointsA: recorderA.trackpoints,
+                        pointsB: recorderB.trackpoints
+                    )
+                }
+                .font(.caption.weight(.bold))
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+                .accessibilityIdentifier("dual_comparison_auto_align_button")
+            }
+        }
+        .padding(12)
+        .background(Color.secondarySystemGroupedBackground)
+        .cornerRadius(12)
     }
     
     private func downsampleComparison<T>(_ items: [T], maxPoints: Int) -> [T] {
@@ -211,7 +285,10 @@ struct DualPowerComparisonView: View {
     
     @ViewBuilder
     private func overviewTab(summary: ComparisonSummary) -> some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
+            timeAlignmentBar
+                .padding(.horizontal)
+            
             SummaryDashboard(summary: summary)
                 .padding(.horizontal)
             
@@ -305,16 +382,38 @@ private struct IntervalRow: View {
 private struct SummaryDashboard: View {
     let summary: ComparisonSummary
     
+    private var biasColor: Color {
+        let absPct = abs(summary.meanBiasPercent)
+        if absPct < 2.0 { return .green }
+        if absPct < 5.0 { return .orange }
+        return .red
+    }
+    
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
             HStack(spacing: 12) {
-                MetricCard(title: "AVG POWER A", value: String(format: "%.0f", summary.avgPowerA), unit: "w", color: .blue)
-                MetricCard(title: "AVG POWER B", value: String(format: "%.0f", summary.avgPowerB), unit: "w", color: .purple)
+                MetricCard(title: "AVG POWER A", value: String(format: "%.0f", summary.avgPowerA), unit: "W", color: .blue)
+                MetricCard(title: "AVG POWER B", value: String(format: "%.0f", summary.avgPowerB), unit: "W", color: .purple)
             }
             
             HStack(spacing: 12) {
-                MetricCard(title: "AVG DELTA", value: String(format: "%.1f", summary.avgDelta), unit: "w", color: .orange)
-                MetricCard(title: "DIVERGENCE", value: "\(summary.divergencePoints)", unit: "pts", color: .red)
+                MetricCard(
+                    title: "MEAN BIAS (A−B)",
+                    value: String(format: "%+.1f", summary.meanBias),
+                    unit: String(format: "W (%+.1f%%)", summary.meanBiasPercent),
+                    color: biasColor
+                )
+                MetricCard(title: "RMSE / MAE", value: String(format: "%.1f", summary.rmse), unit: String(format: "W (MAE %.1f)", summary.avgDelta), color: .orange)
+            }
+            
+            HStack(spacing: 12) {
+                MetricCard(
+                    title: "LINEARITY (R²)",
+                    value: String(format: "%.3f", summary.rSquared),
+                    unit: String(format: "slope %.2f", summary.slope),
+                    color: summary.rSquared >= 0.98 ? .green : .orange
+                )
+                MetricCard(title: "DIVERGENCE (>5%)", value: "\(summary.divergencePoints)", unit: "pts", color: .red)
             }
         }
     }
