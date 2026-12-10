@@ -16,6 +16,12 @@ public class WorkoutSessionManager {
     private let hardwareOrchestrator: HardwareOrchestrator
     private let now: () -> Date
     private var saveTask: Task<Void, Never>?
+    private let recoveryStore: SessionRecoveryStore?
+    private let autosaveIntervalTicks: Int
+    private var recordedTicksSinceAutosave: Int = 0
+    private var autosaveTask: Task<Void, Never>?
+    
+    public var pendingRecoverySnapshot: SessionRecoverySnapshot?
     
     // MARK: - Workout State
     public var freeRideControlMode: FreeRideControlMode = .resistance
@@ -30,6 +36,12 @@ public class WorkoutSessionManager {
     
     public var sessionStartTime: Date?
     public var workoutElapsedTime: TimeInterval { sessionTimer.elapsedTime }
+    /// Offset applied when skipping, rewinding, or restarting structured workout steps.
+    public var workoutTimeOffset: TimeInterval = 0
+    /// Effective position along the structured workout timeline (accounts for step jumps).
+    public var effectiveWorkoutTime: TimeInterval {
+        max(0, workoutElapsedTime + workoutTimeOffset)
+    }
     private var lastRecordedElapsedTime: TimeInterval = 0
     
     public var activeProfile: ActivityProfile = .defaultProfile
@@ -64,7 +76,9 @@ public class WorkoutSessionManager {
                 recorderA: SessionRecorder,
                 recorderB: SessionRecorder,
                 errorManager: ErrorManager,
-                now: @escaping () -> Date = Date.init) {
+                now: @escaping () -> Date = Date.init,
+                recoveryStore: SessionRecoveryStore? = nil,
+                autosaveIntervalTicks: Int = 15) {
         self.settings = settings
         self.locationProvider = locationProvider
         self.sessionTimer = sessionTimer
@@ -72,6 +86,8 @@ public class WorkoutSessionManager {
         self.recorderB = recorderB
         self.errorManager = errorManager
         self.now = now
+        self.recoveryStore = recoveryStore
+        self.autosaveIntervalTicks = max(1, autosaveIntervalTicks)
         self.setpointCalculator = TrainerSetpointCalculator(now: now)
         
         self.hardwareOrchestrator = HardwareOrchestrator(
@@ -108,6 +124,7 @@ public class WorkoutSessionManager {
         
         sessionTimer.reset()
         sessionStartTime = nil
+        workoutTimeOffset = 0
         lastRecordedElapsedTime = 0
         currentStepIndex = 0
         timeInStep = 0
@@ -119,6 +136,7 @@ public class WorkoutSessionManager {
         isRecording = false
         isSaving = false
         exportedFiles = []
+        recordedTicksSinceAutosave = 0
         
         // Set default manual targets if no workout is selected
         if selectedWorkout == nil {
@@ -141,6 +159,7 @@ public class WorkoutSessionManager {
         isRecording = false
         isPaused = false
         sessionStartTime = nil
+        workoutTimeOffset = 0
         lastRecordedElapsedTime = 0
         currentStepIndex = 0
         timeInStep = 0
@@ -156,6 +175,8 @@ public class WorkoutSessionManager {
         lapManager.reset()
         stateMachine.reset()
         sessionTimer.reset()
+        recordedTicksSinceAutosave = 0
+        clearRecoveryCheckpoint()
     }
     
     public func startRecording() {
@@ -258,6 +279,76 @@ public class WorkoutSessionManager {
     /// True when PowerMatch is actively controlling the trainer using a distinct Set A external power meter.
     public var isPowerMatchActive: Bool { hardwareOrchestrator.isPowerMatchActive }
     
+    /// Current altitude from location provider or manual settings override.
+    public var currentEffectiveAltitude: Double? {
+        locationProvider.currentAltitude ?? settings.altitudeOverride
+    }
+    
+    /// Effective FTP currently applied to structured ERG targets.
+    public var effectiveErgFTP: Double {
+        hardwareOrchestrator.effectiveErgFTP(currentAltitude: currentEffectiveAltitude)
+    }
+    
+    /// True when ERG targets are actively scaled away from `settings.userFTP` due to altitude.
+    public var isAltitudeErgScalingActive: Bool {
+        guard settings.scaleErgToAltitude else { return false }
+        return abs(effectiveErgFTP - settings.userFTP) >= 1.0
+    }
+    
+    public var canSkipStep: Bool {
+        guard let workout = selectedWorkout, !workout.steps.isEmpty else { return false }
+        return currentStepIndex < workout.steps.count - 1
+    }
+    
+    public var canRestartOrGoPreviousStep: Bool {
+        guard let workout = selectedWorkout, !workout.steps.isEmpty else { return false }
+        return currentStepIndex > 0 || timeInStep > 1.0
+    }
+    
+    /// Jumps immediately to the start of the next step in the active structured workout.
+    public func skipCurrentStep() {
+        guard let workout = selectedWorkout, currentStepIndex < workout.steps.count - 1 else { return }
+        jumpToStep(index: currentStepIndex + 1, in: workout)
+    }
+    
+    /// Restarts the current step if more than 5 seconds have elapsed, or jumps to the previous step otherwise.
+    public func previousOrRestartStep() {
+        guard let workout = selectedWorkout, !workout.steps.isEmpty else { return }
+        let targetIndex = (timeInStep > 5.0 || currentStepIndex == 0) ? currentStepIndex : (currentStepIndex - 1)
+        jumpToStep(index: targetIndex, in: workout)
+    }
+    
+    /// Extends the active structured workout step by `seconds` (default +60s).
+    public func extendCurrentStep(by seconds: TimeInterval = 60) {
+        guard seconds > 0, let workout = selectedWorkout, currentStepIndex < workout.steps.count else { return }
+        var updatedSteps = workout.steps
+        updatedSteps[currentStepIndex].duration += seconds
+        selectedWorkout = StructuredWorkout(
+            id: workout.id,
+            name: workout.name,
+            description: workout.description,
+            steps: updatedSteps
+        )
+        WorkoutFeedback.adjustment()
+    }
+    
+    private func jumpToStep(index targetIndex: Int, in workout: StructuredWorkout) {
+        guard targetIndex >= 0, targetIndex < workout.steps.count else { return }
+        let targetStartTime = workout.steps.prefix(targetIndex).reduce(0.0) { $0 + $1.duration }
+        workoutTimeOffset = targetStartTime - workoutElapsedTime
+        lastCountdownSecond = nil
+        setpointCalculator.resetTiming()
+        
+        let output = stateMachine.update(elapsedTime: effectiveWorkoutTime, workout: workout)
+        currentStepIndex = output.stepIndex
+        timeInStep = output.timeInStep
+        
+        if isRecording && !isPaused {
+            lapManager.startNewLap(type: output.currentStep?.type ?? .work, at: currentNominalTime())
+        }
+        WorkoutFeedback.stepTransition(audioEnabled: settings.audioCuesEnabled)
+    }
+    
     @MainActor
     private func tick() {
         let currentTime = now()
@@ -298,7 +389,7 @@ public class WorkoutSessionManager {
             lapManager.recordTick(delta: delta > 0 ? delta : 1.0)
         }
         
-        let output = stateMachine.update(elapsedTime: workoutElapsedTime, workout: selectedWorkout)
+        let output = stateMachine.update(elapsedTime: effectiveWorkoutTime, workout: selectedWorkout)
         currentStepIndex = output.stepIndex
         timeInStep = output.timeInStep
         
@@ -319,6 +410,15 @@ public class WorkoutSessionManager {
         let lapDuration = lapManager.currentLap?.duration ?? 0
         recorderA.pulse(time: nominalTime, altitude: altitude, rrIntervals: rrIntervalsA, lapStartTime: lapStart, lapDuration: lapDuration)
         recorderB.pulse(time: nominalTime, altitude: altitude, rrIntervals: rrIntervalsB, lapStartTime: lapStart, lapDuration: lapDuration)
+        
+        // Periodic crash-recovery checkpointing during active recording
+        if isRecording && !isPaused, recoveryStore != nil {
+            recordedTicksSinceAutosave += 1
+            if recordedTicksSinceAutosave >= autosaveIntervalTicks {
+                recordedTicksSinceAutosave = 0
+                scheduleRecoveryAutosave()
+            }
+        }
         
         if output.isFinished {
             if isRecording {
@@ -349,6 +449,7 @@ public class WorkoutSessionManager {
             isFinished: output.isFinished,
             difficultyScale: workoutDifficultyScale,
             currentHR: currentHR,
+            currentAltitude: altitude,
             externalPowerWatts: externalPowerSource?.cyclingPower,
             currentCadenceRPM: currentCadence,
             isExternalMeterDistinctFromTrainer: isDistinctExternalMeter
@@ -418,6 +519,10 @@ public class WorkoutSessionManager {
             }
             
             self.exportedFiles = files
+            if let recoveryStore {
+                await recoveryStore.clear()
+                self.pendingRecoverySnapshot = nil
+            }
             
             if let error = reportedError, files.isEmpty {
                 errorManager.report(error)
@@ -433,6 +538,83 @@ public class WorkoutSessionManager {
     /// Awaits completion of any in-flight export triggered by `stopWorkout()` (for deterministic testing).
     public func waitForPendingSave() async {
         await saveTask?.value
+    }
+    
+    /// Awaits any in-flight autosave checkpoint write (for deterministic testing).
+    public func waitForPendingAutosave() async {
+        await autosaveTask?.value
+    }
+    
+    /// Checks disk for an interrupted workout snapshot from a previous run.
+    public func checkForPendingRecovery() async {
+        guard let recoveryStore, !isRecording, !isLoaded else { return }
+        pendingRecoverySnapshot = await recoveryStore.load()
+    }
+    
+    /// Exports `.fit`/`.tcx` files from a pending crash-recovery snapshot and opens the Session Summary.
+    public func recoverPendingSession(outputDirectory: URL? = nil) async {
+        guard let recoveryStore, let snapshot = pendingRecoverySnapshot else { return }
+        isSaving = true
+        defer { isSaving = false }
+        
+        do {
+            let files = try await recoveryStore.exportRecoveredFiles(from: snapshot, outputDirectory: outputDirectory)
+            let metricsSettings = MetricsSettings(userFTP: snapshot.userFTP, userWeight: snapshot.userWeight, ftpAltitude: settings.ftpAltitude)
+            if !snapshot.trackpointsA.isEmpty {
+                recorderA.trackpoints = snapshot.trackpointsA
+                let (metrics, _) = DataFieldEngine.calculate(from: snapshot.trackpointsA, settings: metricsSettings)
+                recorderA.engine.calculatedMetrics = metrics
+            }
+            if !snapshot.trackpointsB.isEmpty {
+                recorderB.trackpoints = snapshot.trackpointsB
+                let (metrics, _) = DataFieldEngine.calculate(from: snapshot.trackpointsB, settings: metricsSettings)
+                recorderB.engine.calculatedMetrics = metrics
+            }
+            self.exportedFiles = files
+            self.pendingRecoverySnapshot = nil
+        } catch let error as AppError {
+            errorManager.report(error)
+        } catch {
+            errorManager.report(.export(.failedToGenerate(error.localizedDescription)))
+        }
+    }
+    
+    /// Permanently discards a pending crash-recovery snapshot.
+    public func discardPendingRecovery() async {
+        guard let recoveryStore else { return }
+        await recoveryStore.clear()
+        pendingRecoverySnapshot = nil
+    }
+    
+    private func scheduleRecoveryAutosave() {
+        guard let recoveryStore else { return }
+        let snapshot = SessionRecoverySnapshot(
+            workoutName: selectedWorkout?.name ?? "FreeRide",
+            startTime: sessionStartTime ?? now(),
+            savedAt: now(),
+            laps: laps,
+            trackpointsA: recorderA.trackpoints,
+            trackpointsB: recorderB.trackpoints,
+            powerMeterNameA: recorderA.powerSource?.name,
+            hrmNameA: recorderA.hrSource?.name,
+            powerMeterNameB: recorderB.powerSource?.name,
+            hrmNameB: recorderB.hrSource?.name,
+            userFTP: settings.userFTP,
+            userWeight: settings.userWeight
+        )
+        guard snapshot.hasData else { return }
+        autosaveTask?.cancel()
+        autosaveTask = Task {
+            try? await recoveryStore.save(snapshot)
+        }
+    }
+    
+    private func clearRecoveryCheckpoint() {
+        guard let recoveryStore else { return }
+        autosaveTask?.cancel()
+        autosaveTask = Task {
+            await recoveryStore.clear()
+        }
     }
     
     public var currentWorkoutStep: WorkoutStep? {

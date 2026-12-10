@@ -19,6 +19,11 @@ struct InteractionCockpit: View {
                     // 2. Incremental Adjustments
                     adjustmentGroup
                     
+                    if workoutManager.selectedWorkout != nil {
+                        Divider().frame(height: 36)
+                        stepNavigationControls
+                    }
+                    
                     Spacer()
                     
                     Divider().frame(height: 36)
@@ -28,7 +33,13 @@ struct InteractionCockpit: View {
                 }
             } else {
                 VStack(spacing: 10) {
-                    modePicker
+                    HStack(spacing: 8) {
+                        modePicker
+                        if workoutManager.selectedWorkout != nil {
+                            Spacer(minLength: 4)
+                            stepNavigationControls
+                        }
+                    }
                     
                     adjustmentGroup
                     
@@ -158,6 +169,61 @@ struct InteractionCockpit: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
+    }
+    
+    private var stepNavigationControls: some View {
+        HStack(spacing: 6) {
+            Button {
+                workoutManager.previousOrRestartStep()
+            } label: {
+                Image(systemName: "backward.end.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.primary)
+                    .frame(minWidth: 40, minHeight: 36)
+                    .background(Color.secondary.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!workoutManager.canRestartOrGoPreviousStep)
+            .opacity(workoutManager.canRestartOrGoPreviousStep ? 1.0 : 0.4)
+            .accessibilityLabel("Previous or Restart Step")
+            .accessibilityIdentifier("cockpit_previous_step_button")
+            
+            Button {
+                workoutManager.extendCurrentStep(by: 60)
+            } label: {
+                Text("+1m")
+                    .font(.caption.weight(.black))
+                    .monospacedDigit()
+                    .foregroundColor(.blue)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 36)
+                    .background(Color.blue.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Extend Current Step by 1 Minute")
+            .accessibilityIdentifier("cockpit_extend_step_button")
+            
+            Button {
+                workoutManager.skipCurrentStep()
+            } label: {
+                Image(systemName: "forward.end.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(.primary)
+                    .frame(minWidth: 40, minHeight: 36)
+                    .background(Color.secondary.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!workoutManager.canSkipStep)
+            .opacity(workoutManager.canSkipStep ? 1.0 : 0.4)
+            .accessibilityLabel("Skip to Next Step")
+            .accessibilityIdentifier("cockpit_skip_step_button")
+        }
     }
     
     @ViewBuilder

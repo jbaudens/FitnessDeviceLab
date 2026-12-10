@@ -25,6 +25,17 @@ public class HardwareOrchestrator {
         powerMatchController.reset()
     }
     
+    /// Computes the effective FTP used for ERG power targets, optionally scaling for current altitude.
+    public func effectiveErgFTP(currentAltitude: Double?) -> Double {
+        guard settings.scaleErgToAltitude, let altitude = currentAltitude else {
+            return settings.userFTP
+        }
+        let homeRatio = DataFieldEngine.getAltitudeRatio(meters: settings.ftpAltitude)
+        let currentRatio = DataFieldEngine.getAltitudeRatio(meters: altitude)
+        let seaLevelFTP = settings.userFTP / homeRatio
+        return max(1.0, seaLevelFTP * currentRatio)
+    }
+    
     public func update(
         selectedWorkout: StructuredWorkout?,
         freeRideMode: FreeRideControlMode,
@@ -38,11 +49,12 @@ public class HardwareOrchestrator {
         isFinished: Bool,
         difficultyScale: Double,
         currentHR: Int?,
+        currentAltitude: Double? = nil,
         externalPowerWatts: Int? = nil,
         currentCadenceRPM: Int? = nil,
         isExternalMeterDistinctFromTrainer: Bool = false
     ) -> (power: Int?, hr: Int?) {
-        let ftp = settings.userFTP
+        let ftp = effectiveErgFTP(currentAltitude: currentAltitude)
         let lthr = Double(settings.userLTHR)
         
         if let step = workoutStep {

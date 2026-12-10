@@ -291,7 +291,7 @@ struct DualOverlayWorkoutGraphView: View {
             GeometryReader { geometry in
                 let width = geometry.size.width
                 let height = geometry.size.height
-                let ftp = max(1.0, settings.userFTP)
+                let ftp = max(1.0, workoutManager.effectiveErgFTP)
                 let lthr = max(1.0, Double(settings.userLTHR))
                 let workout = workoutManager.selectedWorkout
                 let scale = workoutManager.workoutDifficultyScale
@@ -395,7 +395,7 @@ struct DualOverlayWorkoutGraphView: View {
                     
                     // Playhead for structured workouts
                     if workout != nil {
-                        let clampedElapsed = min(totalDuration, max(0, workoutManager.workoutElapsedTime))
+                        let clampedElapsed = min(totalDuration, max(0, workoutManager.effectiveWorkoutTime))
                         let playheadX = (CGFloat(clampedElapsed) / CGFloat(totalDuration)) * width
                         Rectangle()
                             .fill(Color.primary.opacity(0.8))

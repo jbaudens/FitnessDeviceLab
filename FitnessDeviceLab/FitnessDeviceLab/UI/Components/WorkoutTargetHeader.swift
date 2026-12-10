@@ -15,7 +15,9 @@ struct WorkoutTargetHeader: View {
             HStack(alignment: .center) {
                 // Time in Interval
                 if let step = workoutManager.currentWorkoutStep {
-                    let isFinished = workoutManager.isRecording && workout.totalDuration > 0 && workoutManager.workoutElapsedTime >= workout.totalDuration
+                    let isFinished = workoutManager.isRecording && workout.totalDuration > 0 && workoutManager.effectiveWorkoutTime >= workout.totalDuration
+                    let ergFTP = workoutManager.effectiveErgFTP
+                    let liveCadence = workoutManager.recorderA.cadenceSource?.cadence ?? workoutManager.recorderB.cadenceSource?.cadence
                     
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .lastTextBaseline, spacing: 4) {
@@ -47,19 +49,19 @@ struct WorkoutTargetHeader: View {
                     
                     // Session Progress in Middle (Streamlined)
                     VStack(spacing: 3) {
-                        Text("\(formatDuration(workoutManager.workoutElapsedTime)) / \(formatDuration(workout.totalDuration))")
+                        Text("\(formatDuration(workoutManager.effectiveWorkoutTime)) / \(formatDuration(workout.totalDuration))")
                             .font(.caption.monospaced().weight(.bold))
                             .foregroundColor(.primary)
                         
                         let progress = workout.totalDuration > 0
-                            ? min(1.0, max(0.0, workoutManager.workoutElapsedTime / workout.totalDuration))
+                            ? min(1.0, max(0.0, workoutManager.effectiveWorkoutTime / workout.totalDuration))
                             : 0.0
                         ProgressView(value: progress)
                             .tint(.blue)
                             .frame(width: 100)
                             .scaleEffect(x: 1, y: 0.5)
                         
-                        let remaining = workout.totalDuration - workoutManager.workoutElapsedTime
+                        let remaining = max(0, workout.totalDuration - workoutManager.effectiveWorkoutTime)
                         let estimatedEnd = Date().addingTimeInterval(remaining)
                         Text("ETA: \(timeFormatter.string(from: estimatedEnd))")
                             .font(.caption2.weight(.semibold))
@@ -74,11 +76,30 @@ struct WorkoutTargetHeader: View {
                     }
                     let displayTargetPower = workoutManager.currentTargetPower ?? (
                         step.targetHeartRatePercent == nil
-                            ? step.powerAt(time: workoutManager.timeInStep).map { Int(round($0 * workoutManager.workoutDifficultyScale * workoutManager.settings.userFTP)) }
+                            ? step.powerAt(time: workoutManager.timeInStep).map { Int(round($0 * workoutManager.workoutDifficultyScale * ergFTP)) }
                             : nil
                     )
                     
-                    HStack(spacing: 16) {
+                    HStack(spacing: 12) {
+                        if let targetCad = step.targetCadence {
+                            let cadenceColor: Color = {
+                                guard let live = liveCadence else { return .blue }
+                                return abs(live - targetCad) <= 5 ? .green : .orange
+                            }()
+                            VStack(alignment: .trailing, spacing: 0) {
+                                Text("\(targetCad)")
+                                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(cadenceColor)
+                                Text("TARGET RPM")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("Target Cadence")
+                            .accessibilityValue("\(targetCad) RPM")
+                        }
+                        
                         if let targetHR = displayTargetHR {
                             VStack(alignment: .trailing, spacing: 0) {
                                 let scale = workoutManager.workoutDifficultyScale
@@ -110,9 +131,20 @@ struct WorkoutTargetHeader: View {
                                 Text("\(targetWatts)")
                                     .font(.system(size: 32, weight: .bold, design: .rounded))
                                     .foregroundColor(WorkoutZone.forIntensity(currentIntensity).color)
-                                Text("TARGET WATTS")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundColor(.secondary)
+                                HStack(spacing: 4) {
+                                    if workoutManager.isAltitudeErgScalingActive {
+                                        Text("ALT ERG")
+                                            .font(.system(size: 9, weight: .black))
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(Color.teal.opacity(0.18))
+                                            .foregroundColor(.teal)
+                                            .cornerRadius(4)
+                                    }
+                                    Text("TARGET WATTS")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundColor(.secondary)
+                                }
                             }
                         } else {
                             VStack(alignment: .trailing, spacing: 0) {
@@ -134,16 +166,18 @@ struct WorkoutTargetHeader: View {
                 let scale = workoutManager.workoutDifficultyScale
                 let nextDurationText = formatStepDuration(nextStep.duration)
                 
+                let nextCadenceSuffix = nextStep.targetCadence.map { " @ \($0) rpm" } ?? ""
+                
                 HStack {
                     Spacer()
                     if let hrPct = nextStep.targetHeartRatePercent {
                         let nextHR = Int(round(hrPct * scale * Double(workoutManager.settings.userLTHR)))
-                        Text("Next: \(nextHR) bpm (\(Int(round(hrPct * scale * 100)))%) for \(nextDurationText)")
+                        Text("Next: \(nextHR) bpm (\(Int(round(hrPct * scale * 100)))%)\(nextCadenceSuffix) for \(nextDurationText)")
                             .font(.caption2.weight(.medium))
                             .foregroundColor(.secondary)
                     } else {
-                        let nextWatts = Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * workoutManager.settings.userFTP))
-                        Text("Next: \(nextWatts)W (\(Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * 100)))%) for \(nextDurationText)")
+                        let nextWatts = Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * workoutManager.effectiveErgFTP))
+                        Text("Next: \(nextWatts)W (\(Int(round((nextStep.targetPowerPercent ?? 0.0) * scale * 100)))%)\(nextCadenceSuffix) for \(nextDurationText)")
                             .font(.caption2.weight(.medium))
                             .foregroundColor(.secondary)
                     }
