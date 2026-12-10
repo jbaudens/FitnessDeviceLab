@@ -12,6 +12,7 @@ struct FitnessDeviceLabApp: App {
     
     @State private var devicesViewModel: DevicesViewModel
     @State private var workoutPlayerViewModel: WorkoutPlayerViewModel
+    @State private var historyViewModel: HistoryViewModel
     
     private let locationProvider: any LocationProvider
     private let sessionTimer: SessionTimer
@@ -30,6 +31,7 @@ struct FitnessDeviceLabApp: App {
         let bluetooth: BluetoothManager
         let exportDir: URL?
         let playerDefaults: UserDefaults
+        let historyStore: SessionHistoryStore
         
         if shouldIsolate {
             let suiteName = isUITesting ? "com.fitnessdevicelab.uitests" : "com.fitnessdevicelab.unittesthost"
@@ -38,6 +40,12 @@ struct FitnessDeviceLabApp: App {
                 isolatedDefaults.removePersistentDomain(forName: suiteName)
             }
             playerDefaults = isolatedDefaults
+            let historyDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FitnessDeviceLabHistory-\(suiteName)", isDirectory: true)
+            if isUnitTestHost || args.contains("-ResetState") {
+                try? FileManager.default.removeItem(at: historyDir)
+            }
+            historyStore = SessionHistoryStore(directory: historyDir)
             
             settings = SettingsManager(defaults: isolatedDefaults, secretStore: InMemorySecretStore())
             repository = WorkoutRepository.createForTesting(
@@ -73,6 +81,7 @@ struct FitnessDeviceLabApp: App {
             bluetooth = BluetoothManager(settings: settings, errorManager: error)
             exportDir = nil
             playerDefaults = .standard
+            historyStore = .shared
         }
         
         let recorderA = SessionRecorder(settings: settings, exportDirectory: exportDir)
@@ -96,7 +105,14 @@ struct FitnessDeviceLabApp: App {
         self._workoutRepository = State(initialValue: repository)
         
         self._devicesViewModel = State(initialValue: DevicesViewModel(bluetoothManager: bluetooth))
-        self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(workoutManager: workout, bluetoothManager: bluetooth, settings: settings, defaults: playerDefaults))
+        self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(
+            workoutManager: workout,
+            bluetoothManager: bluetooth,
+            settings: settings,
+            defaults: playerDefaults,
+            historyStore: historyStore
+        ))
+        self._historyViewModel = State(initialValue: HistoryViewModel(historyStore: historyStore, settings: settings))
     }
 
     var body: some Scene {
@@ -105,6 +121,7 @@ struct FitnessDeviceLabApp: App {
                 navigationManager: navigationManager,
                 devicesViewModel: devicesViewModel,
                 workoutPlayerViewModel: workoutPlayerViewModel,
+                historyViewModel: historyViewModel,
                 workoutManager: workoutManager,
                 settingsManager: settingsManager,
                 workoutRepository: workoutRepository

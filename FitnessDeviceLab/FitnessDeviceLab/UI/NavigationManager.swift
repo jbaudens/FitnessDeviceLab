@@ -4,6 +4,7 @@ public enum AppTab: String, CaseIterable, Identifiable {
     case devices = "Devices"
     case library = "Library"
     case workout = "Workout"
+    case history = "History"
     case settings = "Settings"
     
     public var id: String { rawValue }
@@ -13,6 +14,7 @@ public enum AppTab: String, CaseIterable, Identifiable {
         case .devices: return "antenna.radiowaves.left.and.right"
         case .library: return "books.vertical"
         case .workout: return "play.circle"
+        case .history: return "clock.arrow.circlepath"
         case .settings: return "gear"
         }
     }
