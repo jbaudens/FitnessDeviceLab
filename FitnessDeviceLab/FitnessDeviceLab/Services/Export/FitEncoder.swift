@@ -86,10 +86,13 @@ class FitEncoder {
         try? startEvent.setEventType(.start)
         encoder.write(mesg: startEvent)
         
-        // 5. Trackpoints
+        // 5. Trackpoints & HRV (R-R intervals)
         var totalDistance: Double = 0
+        var totalWorkJoules: Double = 0
+        var activeTimerDuration: Double = 0
         var speeds: [Double] = []
         var cumulativeDistances: [Double] = []
+        var cumulativeWorkJoules: [Double] = []
         
         for i in 0..<trackpoints.count {
             let pt = trackpoints[i]
@@ -109,22 +112,44 @@ class FitEncoder {
                 try? record.setLeftRightBalance(LeftRightBalance(fitBalance))
             }
             
-            // Speed and Distance Estimation
-            let power = Double(pt.power ?? 0)
+            // Speed, Distance, and Work (Joules) Estimation
+            let power = Double(max(0, pt.power ?? 0))
             let speed = pt.speed ?? PhysicsUtilities.estimateSpeed(power: power, totalWeight: totalWeight)
             speeds.append(speed)
             
+            let dt: Double
             if i > 0 {
-                let dt = pt.time.timeIntervalSince(trackpoints[i-1].time)
-                if dt > 0 && dt < 10 { // Ignore gaps > 10s for distance
+                let rawDt = pt.time.timeIntervalSince(trackpoints[i - 1].time)
+                dt = (rawDt > 0 && rawDt < 10) ? rawDt : 0
+            } else {
+                dt = 1.0
+            }
+            if dt > 0 {
+                if i > 0 {
                     totalDistance += speed * dt
                 }
+                totalWorkJoules += power * dt
+                activeTimerDuration += dt
             }
             cumulativeDistances.append(totalDistance)
+            cumulativeWorkJoules.append(totalWorkJoules)
             
             try? record.setSpeed(Float64(speed))
             try? record.setDistance(Float64(totalDistance))
             encoder.write(mesg: record)
+            
+            // Emit HRV R-R intervals (up to 5 values per HrvMesg per FIT profile spec)
+            let validRRs = pt.rrIntervals.filter { $0 >= 0.2 && $0 <= 3.0 }
+            if !validRRs.isEmpty {
+                for chunkStart in stride(from: 0, to: validRRs.count, by: 5) {
+                    let chunkEnd = min(chunkStart + 5, validRRs.count)
+                    let hrvMesg = HrvMesg()
+                    for (offset, rr) in validRRs[chunkStart..<chunkEnd].enumerated() {
+                        try? hrvMesg.setTime(index: offset, value: Float64(rr))
+                    }
+                    encoder.write(mesg: hrvMesg)
+                }
+            }
         }
         
         // 6. Timer Events (Stop)
@@ -154,6 +179,14 @@ class FitEncoder {
                 let startDist = firstIdx > 0 ? cumulativeDistances[firstIdx - 1] : 0.0
                 let lapDist = max(0, cumulativeDistances[lastIdx] - startDist)
                 try? lapMesg.setTotalDistance(Float64(lapDist))
+                
+                let startWork = firstIdx > 0 ? cumulativeWorkJoules[firstIdx - 1] : 0.0
+                let lapWorkJoules = max(0, cumulativeWorkJoules[lastIdx] - startWork)
+                if lapWorkJoules > 0 {
+                    try? lapMesg.setTotalWork(UInt32(min(Double(UInt32.max), round(lapWorkJoules))))
+                    let lapKcal = lapWorkJoules / 1000.0
+                    try? lapMesg.setTotalCalories(UInt16(min(Double(UInt16.max), round(lapKcal))))
+                }
             }
             if !lapPoints.isEmpty {
                 let pwrSamples = lapPoints.compactMap { $0.power }
@@ -162,6 +195,9 @@ class FitEncoder {
                     let maxPower = pwrSamples.max() ?? 0
                     try? lapMesg.setAvgPower(UInt16(max(0, min(65535, avgPower))))
                     try? lapMesg.setMaxPower(UInt16(max(0, min(65535, maxPower))))
+                    if pwrSamples.count >= 30, let lapNP = PowerMath.calculateNP(fromSamples: pwrSamples.map(Double.init)) {
+                        try? lapMesg.setNormalizedPower(UInt16(max(0, min(65535, Int(round(lapNP))))))
+                    }
                 }
                 
                 let lrSamples = lapPoints.compactMap { $0.powerBalance }
@@ -200,11 +236,18 @@ class FitEncoder {
         
         // 8. Session (Main Activity container)
         let session = SessionMesg()
+        let lapActiveSum = laps.reduce(0.0) { $0 + max(0, $1.duration) }
+        let resolvedTimerTime = lapActiveSum > 0 ? lapActiveSum : (activeTimerDuration > 0 ? activeTimerDuration : Double(trackpoints.count))
         try? session.setTimestamp(DateTime(date: endTime))
         try? session.setStartTime(DateTime(date: startTime))
         try? session.setTotalElapsedTime(Float64(max(0, endTime.timeIntervalSince(startTime))))
-        try? session.setTotalTimerTime(Float64(trackpoints.count)) // Crude but reliable moving time
+        try? session.setTotalTimerTime(Float64(resolvedTimerTime))
         try? session.setTotalDistance(Float64(totalDistance))
+        if totalWorkJoules > 0 {
+            try? session.setTotalWork(UInt32(min(Double(UInt32.max), round(totalWorkJoules))))
+            let sessionKcal = totalWorkJoules / 1000.0
+            try? session.setTotalCalories(UInt16(min(Double(UInt16.max), round(sessionKcal))))
+        }
         if userFTP > 0 {
             try? session.setThresholdPower(UInt16(max(0, min(65535, Int(round(userFTP))))))
         }
@@ -222,6 +265,15 @@ class FitEncoder {
         if !pwrSamples.isEmpty {
             try? session.setAvgPower(UInt16(max(0, min(65535, pwrSamples.reduce(0, +) / pwrSamples.count))))
             try? session.setMaxPower(UInt16(max(0, min(65535, pwrSamples.max() ?? 0))))
+            if pwrSamples.count >= 30, let sessionNP = PowerMath.calculateNP(fromSamples: pwrSamples.map(Double.init)) {
+                try? session.setNormalizedPower(UInt16(max(0, min(65535, Int(round(sessionNP))))))
+                if userFTP > 0 {
+                    let ifValue = PowerMath.calculateIF(np: sessionNP, ftp: userFTP)
+                    let tssValue = PowerMath.calculateTSS(durationSeconds: resolvedTimerTime, np: sessionNP, ifValue: ifValue, ftp: userFTP)
+                    try? session.setIntensityFactor(Float64(ifValue))
+                    try? session.setTrainingStressScore(Float64(tssValue))
+                }
+            }
         }
         
         let hrSamples = trackpoints.compactMap { $0.hr }
