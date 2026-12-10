@@ -20,12 +20,19 @@ public class WorkoutPlayerViewModel {
     public var showingDiscardConfirmation = false
     public var showingComparison = false
     
+    public var isSavingToHealthKit = false
+    public var healthKitExportResult: HealthKitExportResult? = nil
+    
     private var lastDownsampleTime: Date = .distantPast
     private let downsampleThreshold: TimeInterval = 1.0
     private let targetPointCount = 500
     private let defaults: UserDefaults
     private var suppressAutoAssign = false
     private let now: () -> Date
+    private let historyStore: SessionHistoryStore?
+    private let healthKitExporter: any HealthKitExporting
+    
+    public var isHealthKitAvailable: Bool { healthKitExporter.isAvailable }
     
     private enum SensorStorageKey {
         static let hrA = "com.fitnessdevicelab.sensor.hrA"
@@ -42,13 +49,17 @@ public class WorkoutPlayerViewModel {
         bluetoothManager: BluetoothManager,
         settings: SettingsProvider,
         defaults: UserDefaults = .standard,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        historyStore: SessionHistoryStore? = nil,
+        healthKitExporter: (any HealthKitExporting)? = nil
     ) {
         self.workoutManager = workoutManager
         self.bluetoothManager = bluetoothManager
         self.settings = settings
         self.defaults = defaults
         self.now = now
+        self.historyStore = historyStore
+        self.healthKitExporter = healthKitExporter ?? HealthKitManager.shared
         self.recorderA = workoutManager.recorderA
         self.recorderB = workoutManager.recorderB
         
@@ -296,9 +307,40 @@ public class WorkoutPlayerViewModel {
         workoutManager.startWorkout(recA: recorderA, recB: recorderB, control: controlSource)
     }
     
-    /// Leaves the Session Summary screen while preserving exported `.fit` and `.tcx` files on disk.
+    /// Leaves the Session Summary screen while preserving exported `.fit` and `.tcx` files on disk
+    /// and recording the completed session into History.
     public func completeSummary() {
+        if let historyStore, !workoutManager.exportedFiles.isEmpty {
+            let primaryRecorder = recorderA.hasAnySensor ? recorderA : recorderB
+            let duration = workoutManager.laps.reduce(0.0) { $0 + $1.duration }
+            let resolvedDuration = duration > 0 ? duration : workoutManager.workoutElapsedTime
+            historyStore.recordSession(
+                workoutName: workoutManager.selectedWorkout?.name ?? "Free Ride",
+                startTime: workoutManager.sessionStartTime ?? primaryRecorder.trackpoints.first?.time ?? now(),
+                durationSeconds: resolvedDuration,
+                primaryMetrics: primaryRecorder.engine.calculatedMetrics,
+                trackpointsA: recorderA.trackpoints,
+                trackpointsB: recorderB.trackpoints,
+                setADeviceNames: recorderA.hasAnySensor ? deviceNames(recorder: recorderA) : nil,
+                setBDeviceNames: recorderB.hasAnySensor ? deviceNames(recorder: recorderB) : nil,
+                exportedFiles: workoutManager.exportedFiles
+            )
+        }
+        resetSummaryState()
+    }
+    
+    /// Permanently deletes exported files from disk and returns to setup without logging to History.
+    public func discardSession() {
+        for url in workoutManager.exportedFiles {
+            try? FileManager.default.removeItem(at: url)
+        }
+        resetSummaryState()
+    }
+    
+    private func resetSummaryState() {
         workoutManager.exportedFiles = []
+        healthKitExportResult = nil
+        isSavingToHealthKit = false
         recorderA.prepare()
         recorderB.prepare()
         chartPointsA = []
@@ -306,12 +348,28 @@ public class WorkoutPlayerViewModel {
         lastDownsampleTime = .distantPast
     }
     
-    /// Permanently deletes exported files from disk and returns to setup.
-    public func discardSession() {
-        for url in workoutManager.exportedFiles {
-            try? FileManager.default.removeItem(at: url)
-        }
-        completeSummary()
+    /// Saves the active Session Summary ride to Apple HealthKit (opt-in on iOS).
+    public func saveCurrentSessionToHealthKit() async {
+        guard !isSavingToHealthKit else { return }
+        isSavingToHealthKit = true
+        defer { isSavingToHealthKit = false }
+        
+        let primaryRecorder = recorderA.hasAnySensor ? recorderA : recorderB
+        let points = primaryRecorder.trackpoints
+        let start = workoutManager.sessionStartTime ?? points.first?.time ?? now()
+        let end = points.last?.time ?? start.addingTimeInterval(max(1, workoutManager.workoutElapsedTime))
+        let lapSum = workoutManager.laps.reduce(0.0) { $0 + $1.duration }
+        let duration = lapSum > 0 ? lapSum : max(1, end.timeIntervalSince(start))
+        let workKJ = SessionHistoryStore.computeWorkKJ(from: points)
+        
+        healthKitExportResult = await healthKitExporter.saveCyclingWorkout(
+            startDate: start,
+            endDate: end,
+            durationSeconds: duration,
+            distanceMeters: primaryRecorder.engine.calculatedMetrics.speed.distance,
+            totalWorkKJ: workKJ,
+            trackpoints: points
+        )
     }
     
     public func clearAllSelections() {

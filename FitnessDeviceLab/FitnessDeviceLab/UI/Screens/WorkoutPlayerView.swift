@@ -292,9 +292,62 @@ struct WorkoutPlayerContentView: View {
                     .padding(.top, 8)
                 }
                 
-                SessionSummaryCard(files: viewModel.workoutManager.exportedFiles, engine: selectedRecorder.engine)
+                let summaryDuration = {
+                    let lapSum = viewModel.workoutManager.laps.reduce(0.0) { $0 + $1.duration }
+                    return lapSum > 0 ? lapSum : viewModel.workoutManager.workoutElapsedTime
+                }()
+                let summaryWorkKJ = SessionHistoryStore.computeWorkKJ(from: selectedRecorder.trackpoints)
+                
+                SessionSummaryCard(
+                    files: viewModel.workoutManager.exportedFiles,
+                    engine: selectedRecorder.engine,
+                    durationSeconds: summaryDuration > 0 ? summaryDuration : nil,
+                    workKJ: summaryWorkKJ,
+                    unitSystem: viewModel.settings.unitSystem
+                )
                     .padding(.horizontal)
                     .accessibilityIdentifier("session_summary_card")
+                
+                if viewModel.isHealthKitAvailable {
+                    VStack(spacing: 6) {
+                        Button {
+                            Task { await viewModel.saveCurrentSessionToHealthKit() }
+                        } label: {
+                            if viewModel.isSavingToHealthKit {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Saving to Apple Health...")
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                            } else if viewModel.healthKitExportResult == .saved {
+                                Label("Saved to Apple Health", systemImage: "heart.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            } else {
+                                Label("Save to Apple Health", systemImage: "heart.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(viewModel.healthKitExportResult == .saved ? .green : .pink)
+                        .disabled(viewModel.isSavingToHealthKit || viewModel.healthKitExportResult == .saved)
+                        .padding(.horizontal)
+                        .accessibilityIdentifier("save_to_apple_health_button")
+                        
+                        if case .failed(let message) = viewModel.healthKitExportResult {
+                            Text(message)
+                                .font(.caption2)
+                                .foregroundColor(.red)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        }
+                    }
+                }
                 
                 if bothActive {
                     Button {
