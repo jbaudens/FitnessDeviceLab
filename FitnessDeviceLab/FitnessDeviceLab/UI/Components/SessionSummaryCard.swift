@@ -6,6 +6,9 @@ struct SessionSummaryCard: View {
     var durationSeconds: TimeInterval? = nil
     var workKJ: Double? = nil
     var unitSystem: UnitSystem = .metric
+    var workoutName: String = "Workout"
+    
+    @State private var showingGarminImport = false
     
     var body: some View {
         let m = engine.calculatedMetrics
@@ -73,14 +76,47 @@ struct SessionSummaryCard: View {
                 }
             }
             
-            ShareLink(items: files) {
-                Label("Export Session (.TCX & .FIT)", systemImage: "square.and.arrow.up")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding()
+            let catalog = SessionExportFile.catalog(from: files)
+            let preferredFile = SessionExportFile.preferredGarminFile(from: catalog) ?? catalog.first
+            
+            VStack(spacing: 10) {
+                if SessionExportFile.preferredGarminFile(from: catalog) != nil {
+                    Button {
+                        showingGarminImport = true
+                    } label: {
+                        Label("Upload to Garmin Connect", systemImage: "icloud.and.arrow.up")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                    .accessibilityIdentifier("upload_to_garmin_button")
+                }
+                
+                HStack(spacing: 10) {
+                    if let primary = preferredFile {
+                        ShareLink(item: primary.url, preview: SharePreview(primary.fileName)) {
+                            Label("Share \(primary.shortLabel)", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.green)
+                        .accessibilityIdentifier("share_primary_export_button")
+                    }
+                    
+                    if catalog.count > 1 || (!catalog.isEmpty && SessionExportPlatform.supportsRevealInFinder) {
+                        SessionExportMenu(
+                            files: files,
+                            title: catalog.count > 1 ? "All Formats" : "More"
+                        )
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("export_all_formats_menu")
+                    }
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
         }
         .padding()
         .background(Color.green.opacity(0.05))
@@ -89,6 +125,9 @@ struct SessionSummaryCard: View {
             RoundedRectangle(cornerRadius: 16)
                 .stroke(Color.green.opacity(0.2), lineWidth: 1)
         )
+        .sheet(isPresented: $showingGarminImport) {
+            GarminConnectImportView(workoutName: workoutName, files: files)
+        }
     }
     
     private func formatDuration(_ interval: TimeInterval) -> String {

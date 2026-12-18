@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HistoryTabView: View {
     @Bindable var viewModel: HistoryViewModel
+    @State private var garminImportPayload: GarminImportPayload?
     
     var body: some View {
         Group {
@@ -14,7 +15,16 @@ struct HistoryTabView: View {
             } else {
                 List {
                     ForEach(viewModel.sessions) { session in
-                        HistorySessionRow(session: session, viewModel: viewModel)
+                        HistorySessionRow(
+                            session: session,
+                            viewModel: viewModel,
+                            onUploadToGarmin: { files in
+                                garminImportPayload = GarminImportPayload(
+                                    workoutName: session.workoutName,
+                                    files: files
+                                )
+                            }
+                        )
                             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
@@ -33,6 +43,9 @@ struct HistoryTabView: View {
                 let (recA, recB) = viewModel.makeComparisonRecorders(from: archive)
                 DualPowerComparisonView(recorderA: recA, recorderB: recB)
             }
+        }
+        .sheet(item: $garminImportPayload) { payload in
+            GarminConnectImportView(workoutName: payload.workoutName, files: payload.files)
         }
         .confirmationDialog(
             "Delete Session?",
@@ -58,6 +71,7 @@ struct HistoryTabView: View {
 private struct HistorySessionRow: View {
     let session: RecordedSessionSummary
     let viewModel: HistoryViewModel
+    let onUploadToGarmin: ([URL]) -> Void
     
     var body: some View {
         let files = viewModel.fileURLs(for: session)
@@ -132,13 +146,25 @@ private struct HistorySessionRow: View {
                     .controlSize(.small)
                 }
                 
-                if !files.isEmpty {
-                    ShareLink(items: files) {
-                        Label("Export", systemImage: "square.and.arrow.up")
+                let catalog = SessionExportFile.catalog(from: files)
+                if SessionExportFile.preferredGarminFile(from: catalog) != nil {
+                    Button {
+                        onUploadToGarmin(files)
+                    } label: {
+                        Label("Garmin", systemImage: "icloud.and.arrow.up")
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
+                    .tint(.blue)
                     .controlSize(.small)
+                    .accessibilityLabel("Upload \(session.workoutName) to Garmin Connect")
+                }
+                
+                if !catalog.isEmpty {
+                    SessionExportMenu(files: files, title: "Export", isCompact: true)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
                 
                 Spacer()

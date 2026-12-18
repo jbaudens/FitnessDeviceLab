@@ -320,7 +320,8 @@ struct WorkoutPlayerContentView: View {
                     engine: selectedRecorder.engine,
                     durationSeconds: summaryDuration > 0 ? summaryDuration : nil,
                     workKJ: summaryWorkKJ,
-                    unitSystem: viewModel.settings.unitSystem
+                    unitSystem: viewModel.settings.unitSystem,
+                    workoutName: viewModel.workoutManager.selectedWorkout?.name ?? "Free Ride"
                 )
                     .padding(.horizontal)
                     .accessibilityIdentifier("session_summary_card")
