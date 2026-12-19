@@ -855,6 +855,7 @@ struct FreeRideHeader: View {
                             Text("GOAL BPM")
                                 .font(.system(size: 10, weight: .black))
                                 .foregroundColor(.secondary)
+                            HRControlStatusBadge(status: workoutManager.hrControlStatus)
                         }
                     }
                 } else if workoutManager.freeRideControlMode == .power {

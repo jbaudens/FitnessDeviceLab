@@ -96,9 +96,9 @@ public class WorkoutSessionManager {
             settings: settings
         )
         
-        // Default manual targets to user-specific values
+        // Default manual targets to user-specific values (clamped safely to physiological bounds)
         self.manualTargetPower = Int(settings.userFTP * 0.6)
-        self.manualTargetHR = settings.userLTHR - 20
+        self.manualTargetHR = clampedTargetHR(settings.userLTHR - 20)
         
         setupTimerCallback()
     }
@@ -141,7 +141,7 @@ public class WorkoutSessionManager {
         // Set default manual targets if no workout is selected
         if selectedWorkout == nil {
             manualTargetPower = Int(settings.userFTP * 0.6)
-            manualTargetHR = settings.userLTHR - 20
+            manualTargetHR = clampedTargetHR(settings.userLTHR - 20)
         }
         
         recorderA.prepare()
@@ -264,9 +264,14 @@ public class WorkoutSessionManager {
             case .power:
                 manualTargetPower = max(0, manualTargetPower + amount)
             case .heartRate:
-                manualTargetHR = max(40, manualTargetHR + amount)
+                manualTargetHR = clampedTargetHR(manualTargetHR + amount)
             }
         }
+    }
+    
+    private func clampedTargetHR(_ bpm: Int) -> Int {
+        let upperBound = max(40, settings.maxHR)
+        return min(upperBound, max(40, bpm))
     }
     
     public var canEnableErgMode: Bool {
@@ -278,6 +283,9 @@ public class WorkoutSessionManager {
     
     /// True when PowerMatch is actively controlling the trainer using a distinct Set A external power meter.
     public var isPowerMatchActive: Bool { hardwareOrchestrator.isPowerMatchActive }
+    
+    /// Current state of the HR ERG control loop (active, standby, coasting, or HRM dropout).
+    public var hrControlStatus: TrainerSetpointCalculator.HRControlStatus { hardwareOrchestrator.hrControlStatus }
     
     /// Current altitude from location provider or manual settings override.
     public var currentEffectiveAltitude: Double? {
@@ -436,6 +444,16 @@ public class WorkoutSessionManager {
         let trainerID = trainerController.trainer?.id
         let isDistinctExternalMeter = (externalPowerSource != nil && trainerID != nil && externalPowerSource?.id != trainerID)
         let currentCadence = recorderA.cadenceSource?.cadence ?? recorderB.cadenceSource?.cadence
+        let livePower = recorderA.powerSource?.cyclingPower ?? recorderB.powerSource?.cyclingPower
+        let isPedaling: Bool = {
+            if let cadence = currentCadence {
+                return cadence >= 40
+            }
+            if let power = livePower {
+                return power > 0
+            }
+            return true
+        }()
         let hOutput = hardwareOrchestrator.update(
             selectedWorkout: selectedWorkout,
             freeRideMode: freeRideControlMode,
@@ -452,7 +470,10 @@ public class WorkoutSessionManager {
             currentAltitude: altitude,
             externalPowerWatts: externalPowerSource?.cyclingPower,
             currentCadenceRPM: currentCadence,
-            isExternalMeterDistinctFromTrainer: isDistinctExternalMeter
+            isExternalMeterDistinctFromTrainer: isDistinctExternalMeter,
+            isPedaling: isPedaling,
+            isStandby: !isRecording,
+            livePowerWatts: livePower
         )
         
         currentTargetPower = hOutput.power

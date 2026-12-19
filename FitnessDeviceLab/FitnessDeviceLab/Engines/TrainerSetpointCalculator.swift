@@ -1,8 +1,17 @@
 import Foundation
 
 /// A focused calculator to determine the specific wattage setpoint to be sent to a smart trainer.
-/// This handles the logic of "how to achieve the goal" (e.g., PID for HR, look-ahead for transitions).
+/// This handles the logic of "how to achieve the goal" (e.g., smoothed velocity PI for HR ERG, look-ahead for transitions).
 public class TrainerSetpointCalculator {
+    /// Current operational state of the heart-rate ERG control loop.
+    public nonisolated enum HRControlStatus: Equatable, Sendable {
+        case inactive
+        case active
+        case standby
+        case coasting
+        case sensorLost(seconds: Int)
+    }
+    
     public struct Input {
         /// The current active step in the workout.
         public let currentStep: WorkoutStep
@@ -20,10 +29,25 @@ public class TrainerSetpointCalculator {
         public let difficultyScale: Double
         /// The latest heart rate reading from the primary sensor.
         public let currentHR: Int?
+        /// Whether the rider is currently pedaling (false freezes HR adaptation to prevent coasting windup).
+        public let isPedaling: Bool
+        /// Whether the session is loaded in Standby before recording has started.
+        public let isStandby: Bool
         /// How many seconds before a step transition to start the ramp (trainer responsiveness).
         public let lookaheadSeconds: Double = 2.0
         
-        public init(currentStep: WorkoutStep, nextStep: WorkoutStep?, timeInStep: TimeInterval, isFinished: Bool, ftp: Double, lthr: Double, difficultyScale: Double, currentHR: Int?) {
+        public init(
+            currentStep: WorkoutStep,
+            nextStep: WorkoutStep?,
+            timeInStep: TimeInterval,
+            isFinished: Bool,
+            ftp: Double,
+            lthr: Double,
+            difficultyScale: Double,
+            currentHR: Int?,
+            isPedaling: Bool = true,
+            isStandby: Bool = false
+        ) {
             self.currentStep = currentStep
             self.nextStep = nextStep
             self.timeInStep = timeInStep
@@ -32,21 +56,32 @@ public class TrainerSetpointCalculator {
             self.lthr = lthr
             self.difficultyScale = difficultyScale
             self.currentHR = currentHR
+            self.isPedaling = isPedaling
+            self.isStandby = isStandby
         }
     }
     
-    // MARK: - PID State
+    // MARK: - HR Control State
+    
+    public private(set) var hrControlStatus: HRControlStatus = .inactive
     
     private var currentControlWatts: Double?
+    private var lastCommandedWatts: Double?
     private var lastError: Double = 0
+    private var hasErrorSampleForTarget: Bool = false
     private var lastUpdate: Date?
     private var filteredHR: Double?
-    private var activeHRTarget: Double? // Used to detect if target changed and reset PID
+    private var activeHRTarget: Double?
+    private var hrDropoutSeconds: TimeInterval = 0
     
-    // PI Coefficients (Optimized for Incremental/Velocity form)
-    private let Kp = 0.15  // Proportional: Reacts to change in error
-    private let Ki = 0.01  // Integral: Handles the slow "crawl" to match HR
-    private let hrEmaAlpha = 0.2
+    // Smoothed velocity-form PI parameters (scaled by FTP / 100)
+    private let kp: Double = 1.2
+    private let ki: Double = 0.08
+    private let hrEmaAlpha: Double = 0.25
+    private let hrDeadbandBPM: Double = 1.5
+    private let maxSlewRateFTPPerSec: Double = 0.03
+    private let hrDropoutEaseDelaySeconds: TimeInterval = 15.0
+    private let hrDropoutEaseFTPPerSec: Double = 0.02
     private let now: () -> Date
     
     public init(now: @escaping () -> Date = Date.init) {
@@ -54,33 +89,51 @@ public class TrainerSetpointCalculator {
     }
     
     public func reset() {
+        resetHRControl()
+    }
+    
+    /// Clears all HR ERG controller state when exiting HR mode or ending a session.
+    public func resetHRControl() {
         currentControlWatts = nil
+        lastCommandedWatts = nil
         lastError = 0
+        hasErrorSampleForTarget = false
         lastUpdate = nil
         filteredHR = nil
         activeHRTarget = nil
+        hrDropoutSeconds = 0
+        hrControlStatus = .inactive
     }
     
     /// Resets timing and derivative state across pauses without discarding the current control wattage.
     public func resetTiming() {
         lastUpdate = nil
         lastError = 0
+        hasErrorSampleForTarget = false
     }
     
-    public func calculateManualHR(targetHR: Double, currentHR: Int?, ftp: Double) -> Int? {
-        let hr = Double(currentHR ?? 0)
-        guard hr > 0 else { return Int(round(currentControlWatts ?? ftp * 0.5)) }
-        
-        let error = targetHR - hr
-        var base = currentControlWatts ?? (ftp * 0.5)
-        
-        // Simple incremental adjustment for manual mode
-        let adjustment = error * 0.05 
-        base += adjustment
-        base = max(50, min(base, ftp * 1.5))
-        
-        currentControlWatts = base
-        return Int(round(base))
+    /// Calculates target watts for Free Ride HR ERG mode using the unified smoothed PI controller.
+    public func calculateManualHR(
+        targetHR: Double,
+        currentHR: Int?,
+        ftp: Double,
+        lthr: Double = 170.0,
+        seedWatts: Double? = nil,
+        isPedaling: Bool = true,
+        isStandby: Bool = false
+    ) -> Int? {
+        let watts = updateHRControl(
+            targetHR: targetHR,
+            lthr: lthr,
+            ftp: ftp,
+            currentHR: currentHR,
+            seedWatts: seedWatts,
+            isPedaling: isPedaling,
+            isStandby: isStandby,
+            carryOverOnTargetChange: true
+        )
+        lastCommandedWatts = watts
+        return Int(round(watts))
     }
     
     public func calculate(input: Input) -> Int? {
@@ -89,75 +142,25 @@ public class TrainerSetpointCalculator {
             return nil
         }
         
-        let currentTime = now()
-        let rawDt = lastUpdate.map { currentTime.timeIntervalSince($0) } ?? 1.0
-        let dt = min(max(rawDt, 0.1), 5.0)
-        lastUpdate = currentTime
-        
         // 1. Determine the "Goal" Strategy
         let strategyWatts: Double
         
         if let hrPercent = input.currentStep.targetHeartRatePercent {
-            let targetHR = hrPercent * input.difficultyScale * input.lthr
-            let expectedPower = getInitialPowerForHR(hrPercent: hrPercent * input.difficultyScale, ftp: input.ftp)
-            
-            // Initialization / Target Change
-            if activeHRTarget != targetHR {
-                if activeHRTarget == nil {
-                    // Fresh start: Jump to expected power immediately
-                    currentControlWatts = expectedPower
-                }
-                activeHRTarget = targetHR
-                lastError = 0
-            }
-            
-            if let hrRaw = input.currentHR, hrRaw > 0 {
-                let hr: Double
-                if let filtered = filteredHR {
-                    hr = Double(hrRaw) * hrEmaAlpha + filtered * (1.0 - hrEmaAlpha)
-                } else {
-                    hr = Double(hrRaw)
-                }
-                filteredHR = hr
-                
-                let error = targetHR - hr
-                let errorChange = error - lastError
-                lastError = error
-                
-                // Incremental PID Logic
-                let pTerm = errorChange * Kp * (input.ftp / 10.0) // Scaled by fitness
-                let iTerm = error * Ki * dt * (input.ftp / 10.0)
-                
-                // Dynamic Damping
-                var gainMultiplier = 1.0
-                let currentWatts = currentControlWatts ?? expectedPower
-                
-                if error > 0 && currentWatts > expectedPower {
-                    let overshoot = (currentWatts - expectedPower) / input.ftp
-                    if overshoot > 0.05 {
-                        gainMultiplier = 0.2
-                    }
-                }
-                
-                if error < -2 {
-                    gainMultiplier = 1.5 
-                }
-                
-                let adjustment = (pTerm + iTerm) * gainMultiplier
-                var base = currentWatts + adjustment
-                
-                let relativeCap = expectedPower + (input.ftp * 0.2)
-                base = max(50, min(base, min(input.ftp * 1.5, relativeCap)))
-                
-                currentControlWatts = base
-            }
-            
-            strategyWatts = currentControlWatts ?? expectedPower
-            
+            let scaledHRPercent = hrPercent * input.difficultyScale
+            let targetHR = scaledHRPercent * input.lthr
+            strategyWatts = updateHRControl(
+                targetHR: targetHR,
+                lthr: input.lthr,
+                ftp: input.ftp,
+                currentHR: input.currentHR,
+                seedWatts: nil,
+                isPedaling: input.isPedaling,
+                isStandby: input.isStandby,
+                carryOverOnTargetChange: false
+            )
         } else {
-            // Power Mode
-            activeHRTarget = nil
-            filteredHR = nil
+            // Power Mode — reset HR state so re-entering an HR step starts cleanly
+            resetHRControl()
             strategyWatts = (input.currentStep.powerAt(time: input.timeInStep) ?? 0) * input.difficultyScale * input.ftp
         }
         
@@ -168,40 +171,197 @@ public class TrainerSetpointCalculator {
             let timeRemaining = input.currentStep.duration - input.timeInStep
             
             if input.lookaheadSeconds > 0 && timeRemaining <= input.lookaheadSeconds {
-                // Determine what the next step's starting power will be
                 let nextStartPower: Double
                 if let nextHRPercent = next.targetHeartRatePercent {
-                    nextStartPower = getInitialPowerForHR(hrPercent: nextHRPercent * input.difficultyScale, ftp: input.ftp)
+                    nextStartPower = expectedPowerForHR(hrPercent: nextHRPercent * input.difficultyScale, ftp: input.ftp)
                 } else {
                     nextStartPower = (next.targetPowerPercent ?? 0) * input.difficultyScale * input.ftp
                 }
                 
-                // Blend from current strategy to next step's start over the lookahead window
                 let blendFactor = min(1.0, max(0.0, 1.0 - (timeRemaining / input.lookaheadSeconds)))
                 commandedWatts = strategyWatts + (nextStartPower - strategyWatts) * blendFactor
             }
         }
         
+        lastCommandedWatts = commandedWatts
         return Int(round(commandedWatts))
     }
     
-    // MARK: - Private Helpers
+    // MARK: - Unified HR ERG PI Controller
     
-    private func getInitialPowerForHR(hrPercent: Double, ftp: Double) -> Double {
-        let hrZone = WorkoutZone.forHRIntensity(hrPercent)
+    private func updateHRControl(
+        targetHR: Double,
+        lthr: Double,
+        ftp: Double,
+        currentHR: Int?,
+        seedWatts: Double?,
+        isPedaling: Bool,
+        isStandby: Bool,
+        carryOverOnTargetChange: Bool
+    ) -> Double {
+        let safeFTP = max(1.0, ftp)
+        let safeLTHR = max(1.0, lthr)
+        let minWatts = max(25.0, min(50.0, safeFTP * 0.30))
+        let maxWatts = max(minWatts, safeFTP * 1.50)
+        let expectedPower = expectedPowerForHR(hrPercent: targetHR / safeLTHR, ftp: safeFTP)
+        let hasValidHR = (currentHR ?? 0) > 0
         
-        // Equivalent power intensities for zones (midpoints)
-        let powerIntensity: Double
-        switch hrZone {
-        case .z1: powerIntensity = 0.50
-        case .z2: powerIntensity = 0.65
-        case .z3: powerIntensity = 0.82
-        case .z4: powerIntensity = 0.97
-        case .z5: powerIntensity = 1.12
-        case .z6: powerIntensity = 1.35
-        case .z7: powerIntensity = 1.60
+        // 1. Initialization & Target Change
+        if activeHRTarget == nil {
+            let initial: Double
+            if let seed = seedWatts, seed > 0 {
+                initial = seed
+            } else if hasValidHR {
+                initial = expectedPower
+            } else {
+                // Safe conservative baseline when entering HR ERG without an active HR reading
+                initial = safeFTP * 0.50
+            }
+            currentControlWatts = clamp(initial, minWatts, maxWatts)
+            activeHRTarget = targetHR
+            hasErrorSampleForTarget = false
+            hrDropoutSeconds = 0
+        } else if activeHRTarget != targetHR {
+            if !carryOverOnTargetChange, let blended = lastCommandedWatts {
+                // Preserve any lookahead ramp across structured HR-to-HR step transitions
+                currentControlWatts = clamp(blended, minWatts, maxWatts)
+            }
+            activeHRTarget = targetHR
+            hasErrorSampleForTarget = false
         }
         
-        return powerIntensity * ftp
+        let currentWatts = currentControlWatts ?? clamp(expectedPower, minWatts, maxWatts)
+        
+        // 2. Freeze Adaptation During Standby or Coasting (Anti-Windup)
+        if isStandby {
+            hrControlStatus = .standby
+            lastUpdate = nil
+            hasErrorSampleForTarget = false
+            return currentWatts
+        }
+        
+        if !isPedaling {
+            hrControlStatus = .coasting
+            lastUpdate = nil
+            hasErrorSampleForTarget = false
+            return currentWatts
+        }
+        
+        // Compute bounded dt only while actively controlling
+        let currentTime = now()
+        let rawDt = lastUpdate.map { currentTime.timeIntervalSince($0) } ?? 1.0
+        let dt = min(max(rawDt, 0.1), 5.0)
+        lastUpdate = currentTime
+        
+        // 3. Sensor Dropout Hold -> Gentle Safety Ramp-Down
+        guard let hrRaw = currentHR, hrRaw > 0 else {
+            hrDropoutSeconds += dt
+            hrControlStatus = .sensorLost(seconds: Int(hrDropoutSeconds))
+            hasErrorSampleForTarget = false
+            
+            if hrDropoutSeconds >= hrDropoutEaseDelaySeconds {
+                let recoveryWatts = clamp(safeFTP * 0.50, minWatts, maxWatts)
+                if currentWatts > recoveryWatts {
+                    let easeStep = max(2.0, safeFTP * hrDropoutEaseFTPPerSec) * dt
+                    let eased = max(recoveryWatts, currentWatts - easeStep)
+                    currentControlWatts = eased
+                    return eased
+                }
+            }
+            return currentWatts
+        }
+        
+        hrDropoutSeconds = 0
+        hrControlStatus = .active
+        
+        // 4. EMA-Smoothed HR & Deadband
+        let hr: Double
+        if let filtered = filteredHR {
+            hr = Double(hrRaw) * hrEmaAlpha + filtered * (1.0 - hrEmaAlpha)
+        } else {
+            hr = Double(hrRaw)
+        }
+        filteredHR = hr
+        
+        let error = targetHR - hr
+        if abs(error) <= hrDeadbandBPM {
+            lastError = error
+            hasErrorSampleForTarget = true
+            return currentWatts
+        }
+        
+        // 5. Velocity-Form PI With Zero Tick-1 Derivative Kick & Slew-Rate Cap
+        let errorChange: Double
+        if hasErrorSampleForTarget {
+            errorChange = error - lastError
+        } else {
+            errorChange = 0.0
+            hasErrorSampleForTarget = true
+        }
+        lastError = error
+        
+        let fitnessScale = safeFTP / 100.0
+        let pTerm = errorChange * kp * fitnessScale
+        let iTerm = error * ki * dt * fitnessScale
+        
+        var gainMultiplier = 1.0
+        if error > 0 && currentWatts > expectedPower + (safeFTP * 0.05) {
+            gainMultiplier = 0.3
+        } else if error < -2.0 {
+            gainMultiplier = 1.5
+        }
+        
+        let maxStep = max(3.0, safeFTP * maxSlewRateFTPPerSec) * dt
+        let rawAdjustment = (pTerm + iTerm) * gainMultiplier
+        let clampedAdjustment = clamp(rawAdjustment, -maxStep, maxStep)
+        
+        var nextWatts = currentWatts + clampedAdjustment
+        let relativeCap = min(maxWatts, max(minWatts, expectedPower + (safeFTP * 0.30)))
+        if nextWatts > relativeCap {
+            // Ease down smoothly toward the cap rather than snapping downward on step/mode changes
+            nextWatts = max(relativeCap, currentWatts - maxStep)
+        }
+        nextWatts = clamp(nextWatts, minWatts, maxWatts)
+        
+        currentControlWatts = nextWatts
+        return nextWatts
+    }
+    
+    // MARK: - Helpers
+    
+    /// Piecewise-linear mapping from Joe Friel `% LTHR` to Coggan `% FTP` without zone-boundary cliffs.
+    internal func expectedPowerForHR(hrPercent: Double, ftp: Double) -> Double {
+        let anchors: [(hr: Double, power: Double)] = [
+            (0.60, 0.35),
+            (0.70, 0.45),
+            (0.82, 0.55), // Z1 / Z2
+            (0.89, 0.75), // Z2 / Z3
+            (0.94, 0.90), // Z3 / Z4
+            (1.00, 1.00), // LTHR <-> FTP
+            (1.03, 1.20), // Z5 / Z6
+            (1.06, 1.50)  // Z6 / Z7
+        ]
+        
+        guard let first = anchors.first, let last = anchors.last else {
+            return ftp * 0.50
+        }
+        if hrPercent <= first.hr { return first.power * ftp }
+        if hrPercent >= last.hr { return last.power * ftp }
+        
+        for idx in 0..<(anchors.count - 1) {
+            let low = anchors[idx]
+            let high = anchors[idx + 1]
+            if hrPercent >= low.hr && hrPercent <= high.hr {
+                let t = (hrPercent - low.hr) / (high.hr - low.hr)
+                let powerPercent = low.power + (high.power - low.power) * t
+                return powerPercent * ftp
+            }
+        }
+        
+        return last.power * ftp
+    }
+    
+    private func clamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double {
+        min(upper, max(lower, value))
     }
 }

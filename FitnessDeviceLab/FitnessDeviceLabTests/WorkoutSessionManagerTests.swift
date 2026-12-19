@@ -226,6 +226,57 @@ struct WorkoutSessionManagerTests {
         #expect(sut.currentTargetPower != nil)
         #expect(sut.currentTargetPower! > 100, "Should have adjusted power based on HR from Recorder B")
     }
+    
+    @Test func testManualTargetHRClampsToMaxHRAndCoastingFreezesHRErg() {
+        let (sut, timer, settings, _) = makeSUT()
+        settings.maxHR = 185
+        settings.userFTP = 250
+        settings.userLTHR = 170
+        
+        sut.selectedWorkout = nil
+        sut.freeRideControlMode = .heartRate
+        sut.manualTargetHR = 180
+        sut.adjustManualTarget(amount: 20)
+        #expect(sut.manualTargetHR == 185)
+        
+        sut.adjustManualTarget(amount: -200)
+        #expect(sut.manualTargetHR == 40)
+        
+        let trainer = MockTrainer()
+        trainer.capabilities = [.heartRate, .cyclingPower, .cadence, .fitnessMachine]
+        trainer.heartRate = 100
+        trainer.cadence = 0
+        trainer.cyclingPower = 0
+        let controllable = ControllableTrainer(peripheral: trainer)!
+        sut.recorderA.hrSource = HeartRateSensor(peripheral: trainer)
+        sut.recorderA.cadenceSource = CadenceSensor(peripheral: trainer)
+        sut.recorderA.powerSource = PowerSensor(peripheral: trainer)
+        
+        sut.startWorkout(recA: sut.recorderA, recB: sut.recorderB, control: controllable)
+        sut.freeRideControlMode = .heartRate
+        sut.manualTargetHR = 150
+        
+        // Standby: HR ERG freezes instead of winding up before recording starts
+        timer.advanceOneSecond()
+        let standbyWatts = sut.currentTargetPower
+        #expect(sut.hrControlStatus == .standby)
+        for _ in 0..<5 { timer.advanceOneSecond() }
+        #expect(sut.currentTargetPower == standbyWatts)
+        
+        // Recording while coasting (cadence = 0): HR ERG remains frozen
+        sut.startRecording()
+        timer.advanceOneSecond()
+        #expect(sut.hrControlStatus == .coasting)
+        for _ in 0..<5 { timer.advanceOneSecond() }
+        #expect(sut.currentTargetPower == standbyWatts)
+        
+        // Resume pedaling (cadence = 85): HR ERG activates and ramps upward
+        trainer.cadence = 85
+        trainer.cyclingPower = 150
+        for _ in 0..<3 { timer.advanceOneSecond() }
+        #expect(sut.hrControlStatus == .active)
+        #expect((sut.currentTargetPower ?? 0) > (standbyWatts ?? 0))
+    }
 
     @Test func testStopWorkoutAndSavingState() async throws {
         let (sut, _, _, _) = makeSUT()
