@@ -8,6 +8,7 @@ public class HardwareOrchestrator {
     
     public var powerMatchOffsetWatts: Int { powerMatchController.currentOffsetWatts }
     public var isPowerMatchActive: Bool { powerMatchController.isActive }
+    public var hrControlStatus: TrainerSetpointCalculator.HRControlStatus { setpointCalculator.hrControlStatus }
     
     public init(
         trainerController: TrainerController,
@@ -52,13 +53,17 @@ public class HardwareOrchestrator {
         currentAltitude: Double? = nil,
         externalPowerWatts: Int? = nil,
         currentCadenceRPM: Int? = nil,
-        isExternalMeterDistinctFromTrainer: Bool = false
+        isExternalMeterDistinctFromTrainer: Bool = false,
+        isPedaling: Bool = true,
+        isStandby: Bool = false,
+        livePowerWatts: Int? = nil
     ) -> (power: Int?, hr: Int?) {
         let ftp = effectiveErgFTP(currentAltitude: currentAltitude)
         let lthr = Double(settings.userLTHR)
         
         if let step = workoutStep {
             // Structured Workout Logic
+            let isHRStep = step.targetHeartRatePercent != nil
             let targetPower: Int?
             let targetHR: Int?
             
@@ -79,21 +84,31 @@ public class HardwareOrchestrator {
                     ftp: ftp,
                     lthr: lthr,
                     difficultyScale: difficultyScale,
-                    currentHR: currentHR
+                    currentHR: currentHR,
+                    isPedaling: isPedaling,
+                    isStandby: isStandby
                 )
                 
                 if let targetWatts = setpointCalculator.calculate(input: input) {
-                    let commandedWatts = powerMatchController.adjustTarget(
-                        prescribedWatts: targetWatts,
-                        externalPowerWatts: externalPowerWatts,
-                        cadenceRPM: currentCadenceRPM,
-                        isExternalMeterDistinctFromTrainer: isExternalMeterDistinctFromTrainer,
-                        isEnabled: settings.powerMatchEnabled
-                    )
+                    // Bypass nested PowerMatch during HR ERG (HR loop is already closed-loop)
+                    let commandedWatts: Int
+                    if isHRStep {
+                        powerMatchController.reset()
+                        commandedWatts = targetWatts
+                    } else {
+                        commandedWatts = powerMatchController.adjustTarget(
+                            prescribedWatts: targetWatts,
+                            externalPowerWatts: externalPowerWatts,
+                            cadenceRPM: currentCadenceRPM,
+                            isExternalMeterDistinctFromTrainer: isExternalMeterDistinctFromTrainer,
+                            isEnabled: settings.powerMatchEnabled
+                        )
+                    }
                     trainerController.setTargetPower(commandedWatts)
-                    return (power: step.targetHeartRatePercent != nil ? targetWatts : targetPower, hr: targetHR)
+                    return (power: isHRStep ? targetWatts : targetPower, hr: targetHR)
                 }
             } else {
+                setpointCalculator.resetHRControl()
                 trainerController.setResistanceLevel(resistanceLevel)
             }
             return (power: targetPower, hr: targetHR)
@@ -102,9 +117,11 @@ public class HardwareOrchestrator {
             // Free Ride Logic
             switch freeRideMode {
             case .resistance:
+                setpointCalculator.resetHRControl()
                 trainerController.setResistanceLevel(resistanceLevel)
                 return (power: nil, hr: nil)
             case .power:
+                setpointCalculator.resetHRControl()
                 let commandedWatts = powerMatchController.adjustTarget(
                     prescribedWatts: manualTargetPower,
                     externalPowerWatts: externalPowerWatts,
@@ -115,10 +132,19 @@ public class HardwareOrchestrator {
                 trainerController.setTargetPower(commandedWatts)
                 return (power: manualTargetPower, hr: nil)
             case .heartRate:
+                powerMatchController.reset()
+                let seedWatts: Double? = {
+                    if let live = livePowerWatts, live > 0 { return Double(live) }
+                    return nil
+                }()
                 let targetWatts = setpointCalculator.calculateManualHR(
                     targetHR: Double(manualTargetHR),
                     currentHR: currentHR,
-                    ftp: ftp
+                    ftp: ftp,
+                    lthr: lthr,
+                    seedWatts: seedWatts,
+                    isPedaling: isPedaling,
+                    isStandby: isStandby
                 )
                 if let watts = targetWatts {
                     trainerController.setTargetPower(watts)

@@ -111,6 +111,9 @@ struct WorkoutTargetHeader: View {
                                 Text("GOAL BPM")
                                     .font(.caption2.weight(.bold))
                                     .foregroundColor(.secondary)
+                                if workoutManager.ergModeEnabled {
+                                    HRControlStatusBadge(status: workoutManager.hrControlStatus)
+                                }
                             }
 
                             if let commandedWatts = workoutManager.currentTargetPower {
@@ -204,5 +207,34 @@ struct WorkoutTargetHeader: View {
         } else {
             return "\(mins)m \(secs)s"
         }
+    }
+}
+
+/// Compact pill surfaced in workout headers when HR ERG is paused (standby/coasting) or missing HR telemetry.
+struct HRControlStatusBadge: View {
+    let status: TrainerSetpointCalculator.HRControlStatus
+    
+    var body: some View {
+        switch status {
+        case .inactive, .active:
+            EmptyView()
+        case .standby:
+            pill(label: "STANDBY", color: .orange)
+        case .coasting:
+            pill(label: "COASTING", color: .orange)
+        case .sensorLost(let seconds):
+            pill(label: seconds >= 15 ? "NO HR • EASING" : "NO HR", color: .red)
+        }
+    }
+    
+    private func pill(label: String, color: Color) -> some View {
+        Text(label)
+            .font(.system(size: 9, weight: .black))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.18))
+            .foregroundColor(color)
+            .cornerRadius(4)
+            .padding(.top, 2)
     }
 }
