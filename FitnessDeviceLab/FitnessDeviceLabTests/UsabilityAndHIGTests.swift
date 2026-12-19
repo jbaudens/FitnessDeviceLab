@@ -187,6 +187,12 @@ struct UsabilityAndHIGTests {
         #expect(FreeRideControlMode.resistance.shortLabel == "RES")
         #expect(FreeRideControlMode.power.shortLabel == "ERG")
         #expect(FreeRideControlMode.heartRate.shortLabel == "HR")
+        
+        // Cockpit mode segment labels stay untruncated and identifiers stay unique
+        let identifiers = Set(FreeRideControlMode.allCases.map(\.cockpitIdentifier))
+        #expect(identifiers.count == FreeRideControlMode.allCases.count)
+        #expect(FreeRideControlMode.allCases.allSatisfy { !$0.cockpitCompactLabel.isEmpty && $0.cockpitCompactLabel.count <= 6 })
+        #expect(FreeRideControlMode.allCases.allSatisfy { !$0.cockpitFullLabel.isEmpty && $0.cockpitFullLabel.count <= 12 })
     }
     
     // MARK: - Non-Destructive Summary Exit vs Discard
