@@ -7,7 +7,7 @@ struct FitnessDeviceLabApp: App {
     @State private var workoutManager: WorkoutSessionManager
     @State private var bluetoothManager: BluetoothManager
     @State private var errorManager: ErrorManager
-    @State private var navigationManager = NavigationManager()
+    @State private var navigationManager: NavigationManager
     @State private var workoutRepository: WorkoutRepository
     @State private var profileRepository: ActivityProfileRepository
     
@@ -34,6 +34,7 @@ struct FitnessDeviceLabApp: App {
         let exportDir: URL?
         let playerDefaults: UserDefaults
         let historyStore: SessionHistoryStore
+        let plannedStore: PlannedWorkoutStore
         
         if shouldIsolate {
             let suiteName = isUITesting ? "com.fitnessdevicelab.uitests" : "com.fitnessdevicelab.unittesthost"
@@ -48,6 +49,12 @@ struct FitnessDeviceLabApp: App {
                 try? FileManager.default.removeItem(at: historyDir)
             }
             historyStore = SessionHistoryStore(directory: historyDir)
+            let plannedURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FitnessDeviceLabIntervalsPlanned-\(suiteName).json")
+            if isUnitTestHost || args.contains("-ResetState") {
+                try? FileManager.default.removeItem(at: plannedURL)
+            }
+            plannedStore = PlannedWorkoutStore(fileURL: plannedURL)
             
             settings = SettingsManager(defaults: isolatedDefaults, secretStore: InMemorySecretStore())
             repository = WorkoutRepository.createForTesting(
@@ -91,6 +98,7 @@ struct FitnessDeviceLabApp: App {
             exportDir = nil
             playerDefaults = .standard
             historyStore = .shared
+            plannedStore = .shared
         }
         
         let recorderA = SessionRecorder(settings: settings, exportDirectory: exportDir)
@@ -114,6 +122,8 @@ struct FitnessDeviceLabApp: App {
         self._workoutRepository = State(initialValue: repository)
         self._profileRepository = State(initialValue: profiles)
         
+        let nav = NavigationManager()
+        self._navigationManager = State(initialValue: nav)
         self._devicesViewModel = State(initialValue: DevicesViewModel(bluetoothManager: bluetooth))
         self._workoutPlayerViewModel = State(initialValue: WorkoutPlayerViewModel(
             workoutManager: workout,
@@ -122,7 +132,24 @@ struct FitnessDeviceLabApp: App {
             defaults: playerDefaults,
             historyStore: historyStore
         ))
-        self._historyViewModel = State(initialValue: HistoryViewModel(historyStore: historyStore, settings: settings))
+        self._historyViewModel = State(initialValue: HistoryViewModel(
+            historyStore: historyStore,
+            settings: settings,
+            plannedStore: plannedStore,
+            workoutRepository: repository,
+            onLoadPlannedWorkout: { plannedWorkout in
+                if workout.isRecording {
+                    error.report(.workout(.failedToStart("Stop the active workout before loading a planned workout.")))
+                    nav.selectedTab = .workout
+                    return
+                }
+                workout.selectedWorkout = plannedWorkout
+                nav.selectedTab = .workout
+            },
+            onOpenSettings: {
+                nav.selectedTab = .settings
+            }
+        ))
     }
 
     var body: some Scene {

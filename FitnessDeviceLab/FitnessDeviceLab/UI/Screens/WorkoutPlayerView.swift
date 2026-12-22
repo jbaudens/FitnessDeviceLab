@@ -367,6 +367,52 @@ struct WorkoutPlayerContentView: View {
                     }
                 }
                 
+                if viewModel.isIntervalsConfigured,
+                   SessionExportFile.preferredGarminFile(from: SessionExportFile.catalog(from: viewModel.workoutManager.exportedFiles)) != nil {
+                    let isIntervalsUploaded: Bool = {
+                        if case .uploaded = viewModel.intervalsUploadResult { return true }
+                        return false
+                    }()
+                    VStack(spacing: 6) {
+                        Button {
+                            Task { await viewModel.uploadCurrentSessionToIntervals() }
+                        } label: {
+                            if viewModel.isUploadingToIntervals {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Uploading to Intervals.icu...")
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                            } else if isIntervalsUploaded {
+                                Label("Uploaded to Intervals.icu", systemImage: "checkmark.icloud.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            } else {
+                                Label("Upload to Intervals.icu", systemImage: "icloud.and.arrow.up")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isIntervalsUploaded ? .green : .purple)
+                        .disabled(viewModel.isUploadingToIntervals || isIntervalsUploaded)
+                        .padding(.horizontal)
+                        .accessibilityIdentifier("upload_to_intervals_button")
+                        
+                        if case .failed(let message) = viewModel.intervalsUploadResult {
+                            Text(message)
+                                .font(.caption2)
+                                .foregroundColor(.red)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal)
+                        }
+                    }
+                }
+                
                 if bothActive {
                     Button {
                         viewModel.showingComparison = true

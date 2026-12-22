@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import Combine
 
+/// Outcome of a 1-tap Intervals.icu upload from the post-ride Session Summary screen.
+public nonisolated enum IntervalsUploadResult: Equatable, Sendable {
+    case uploaded(activityID: String)
+    case failed(String)
+}
+
 @Observable
 @MainActor
 public class WorkoutPlayerViewModel {
@@ -23,6 +29,9 @@ public class WorkoutPlayerViewModel {
     public var isSavingToHealthKit = false
     public var healthKitExportResult: HealthKitExportResult? = nil
     
+    public var isUploadingToIntervals = false
+    public var intervalsUploadResult: IntervalsUploadResult? = nil
+    
     private var lastDownsampleTime: Date = .distantPast
     private let downsampleThreshold: TimeInterval = 1.0
     private let targetPointCount = 500
@@ -31,8 +40,10 @@ public class WorkoutPlayerViewModel {
     private let now: () -> Date
     private let historyStore: SessionHistoryStore?
     private let healthKitExporter: any HealthKitExporting
+    private let intervalsClient: any IntervalsICUClientProtocol
     
     public var isHealthKitAvailable: Bool { healthKitExporter.isAvailable }
+    public var isIntervalsConfigured: Bool { settings.isIntervalsConfigured }
     
     private enum SensorStorageKey {
         static let hrA = "com.fitnessdevicelab.sensor.hrA"
@@ -51,7 +62,8 @@ public class WorkoutPlayerViewModel {
         defaults: UserDefaults = .standard,
         now: @escaping () -> Date = Date.init,
         historyStore: SessionHistoryStore? = nil,
-        healthKitExporter: (any HealthKitExporting)? = nil
+        healthKitExporter: (any HealthKitExporting)? = nil,
+        intervalsClient: (any IntervalsICUClientProtocol)? = nil
     ) {
         self.workoutManager = workoutManager
         self.bluetoothManager = bluetoothManager
@@ -60,6 +72,7 @@ public class WorkoutPlayerViewModel {
         self.now = now
         self.historyStore = historyStore
         self.healthKitExporter = healthKitExporter ?? HealthKitManager.shared
+        self.intervalsClient = intervalsClient ?? IntervalsICUService.shared
         self.recorderA = workoutManager.recorderA
         self.recorderB = workoutManager.recorderB
         
@@ -341,6 +354,8 @@ public class WorkoutPlayerViewModel {
         workoutManager.exportedFiles = []
         healthKitExportResult = nil
         isSavingToHealthKit = false
+        intervalsUploadResult = nil
+        isUploadingToIntervals = false
         recorderA.prepare()
         recorderB.prepare()
         chartPointsA = []
@@ -370,6 +385,40 @@ public class WorkoutPlayerViewModel {
             totalWorkKJ: workKJ,
             trackpoints: points
         )
+    }
+    
+    /// Uploads the active Session Summary's primary `.FIT` (or `.TCX`) file directly to Intervals.icu.
+    public func uploadCurrentSessionToIntervals() async {
+        guard !isUploadingToIntervals else { return }
+        guard let apiKey = settings.intervalsApiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty else {
+            intervalsUploadResult = .failed(IntervalsICUError.notConfigured.localizedDescription)
+            return
+        }
+        
+        let catalog = SessionExportFile.catalog(from: workoutManager.exportedFiles)
+        guard let preferredFile = SessionExportFile.preferredGarminFile(from: catalog) else {
+            intervalsUploadResult = .failed(IntervalsICUError.unreadableActivityFile.localizedDescription)
+            return
+        }
+        
+        isUploadingToIntervals = true
+        defer { isUploadingToIntervals = false }
+        
+        let name = workoutManager.selectedWorkout?.name ?? "Free Ride"
+        do {
+            let receipt = try await intervalsClient.uploadActivity(
+                fileURL: preferredFile.url,
+                name: name,
+                description: "Recorded with Fitness Device Lab",
+                externalID: preferredFile.fileName,
+                apiKey: apiKey,
+                athleteID: settings.intervalsAthleteID
+            )
+            intervalsUploadResult = .uploaded(activityID: receipt.activityID)
+        } catch {
+            intervalsUploadResult = .failed(error.localizedDescription)
+        }
     }
     
     public func clearAllSelections() {
