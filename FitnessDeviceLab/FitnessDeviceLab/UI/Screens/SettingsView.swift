@@ -22,6 +22,7 @@ struct SettingsView: View {
                             profileSection(vm: viewModel)
                             preferencesSection(vm: viewModel)
                             environmentSection(vm: viewModel)
+                            intervalsSection(vm: viewModel)
                             aiAssistantSection(vm: viewModel)
                             
                             Button(role: .destructive) {
@@ -72,6 +73,14 @@ struct SettingsView: View {
                         environmentRows(vm: viewModel)
                     } header: {
                         Text("Environmental Conditions")
+                    }
+                    
+                    Section {
+                        intervalsRows(vm: viewModel)
+                    } header: {
+                        Text("Intervals.icu")
+                    } footer: {
+                        Text("Find your personal API key at intervals.icu → Settings → Developer Settings. Leave Athlete ID as 0 for your own account.")
                     }
                     
                     Section {
@@ -252,6 +261,23 @@ struct SettingsView: View {
     }
     
     @ViewBuilder
+    private func intervalsSection(vm: SettingsViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            headerLabel("Intervals.icu", icon: "calendar.badge.clock")
+            VStack(spacing: 12) {
+                intervalsRows(vm: vm)
+            }
+            .padding()
+            .background(Color.secondary.opacity(0.05))
+            .cornerRadius(12)
+            Text("Find your personal API key at intervals.icu → Settings → Developer Settings. Leave Athlete ID as 0 for your own account.")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 4)
+        }
+    }
+    
+    @ViewBuilder
     private func aiAssistantSection(vm: SettingsViewModel) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             headerLabel("AI Assistant", icon: "sparkles")
@@ -317,6 +343,86 @@ struct SettingsView: View {
                 step: isImperial ? 50 : 10
             )
             .padding(.leading, 12)
+        }
+    }
+    
+    @ViewBuilder
+    private func intervalsRows(vm: SettingsViewModel) -> some View {
+        @Bindable var settings = vm.settings
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("API Key")
+                    .font(.subheadline.weight(.medium))
+                Text("Sync planned workouts & upload rides")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            SecureField("Intervals.icu API Key", text: Binding(
+                get: { settings.intervalsApiKey ?? "" },
+                set: {
+                    settings.setIntervalsApiKey($0.isEmpty ? nil : $0)
+                    vm.intervalsConnectionStatus = .idle
+                }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 200)
+            .accessibilityIdentifier("settings_intervals_api_key_field")
+        }
+        Divider()
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Athlete ID")
+                    .font(.subheadline.weight(.medium))
+                Text("Use 0 for your own account (or i12345)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            TextField("0", text: Binding(
+                get: { settings.intervalsAthleteID },
+                set: {
+                    settings.setIntervalsAthleteID($0)
+                    vm.intervalsConnectionStatus = .idle
+                }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 120)
+            .multilineTextAlignment(.trailing)
+            .accessibilityIdentifier("settings_intervals_athlete_id_field")
+        }
+        Divider()
+        HStack(spacing: 12) {
+            switch vm.intervalsConnectionStatus {
+            case .idle:
+                Text(settings.isIntervalsConfigured ? "Key saved in Keychain" : "Not connected")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            case .testing:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Testing connection...")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            case .connected(let name):
+                Label("Connected as \(name)", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.green)
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button("Test Connection") {
+                Task { await vm.testIntervalsConnection() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!settings.isIntervalsConfigured || vm.intervalsConnectionStatus == .testing)
+            .accessibilityIdentifier("settings_intervals_test_button")
         }
     }
     

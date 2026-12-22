@@ -10,6 +10,8 @@ public protocol SettingsProvider: AnyObject, Observation.Observable {
     var userWeight: Double { get }
     var ftpAltitude: Double { get }
     var geminiApiKey: String? { get }
+    var intervalsApiKey: String? { get }
+    var intervalsAthleteID: String { get }
     var unitSystem: UnitSystem { get }
     var audioCuesEnabled: Bool { get }
     var autoStartOnPedaling: Bool { get }
@@ -21,6 +23,12 @@ public protocol SettingsProvider: AnyObject, Observation.Observable {
 public extension SettingsProvider {
     var scaleErgToAltitude: Bool { false }
     var powerMatchEnabled: Bool { false }
+    var intervalsApiKey: String? { nil }
+    var intervalsAthleteID: String { "0" }
+    
+    var isIntervalsConfigured: Bool {
+        !(intervalsApiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 }
 
 @Observable
@@ -35,6 +43,23 @@ public class SettingsManager: SettingsProvider {
             } else {
                 secretStore.delete(service: "com.fitnessdevicelab.gemini", account: "api_key")
             }
+        }
+    }
+
+    public var intervalsApiKey: String? {
+        didSet {
+            if let val = intervalsApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty {
+                secretStore.saveString(val, service: "com.fitnessdevicelab.intervals", account: "api_key")
+            } else {
+                secretStore.delete(service: "com.fitnessdevicelab.intervals", account: "api_key")
+            }
+        }
+    }
+
+    public var intervalsAthleteID: String {
+        didSet {
+            let trimmed = intervalsAthleteID.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaults.set(trimmed.isEmpty ? "0" : trimmed, forKey: "intervalsAthleteID")
         }
     }
 
@@ -141,6 +166,8 @@ public class SettingsManager: SettingsProvider {
     public func setUserWeight(_ value: Double) { userWeight = value }
     public func setFTPAltitude(_ value: Double) { ftpAltitude = value }
     public func setGeminiApiKey(_ value: String?) { geminiApiKey = value }
+    public func setIntervalsApiKey(_ value: String?) { intervalsApiKey = value }
+    public func setIntervalsAthleteID(_ value: String) { intervalsAthleteID = value }
     public func setUnitSystem(_ value: UnitSystem) { unitSystem = value }
     public func setAudioCuesEnabled(_ value: Bool) { audioCuesEnabled = value }
     public func setAutoStartOnPedaling(_ value: Bool) { autoStartOnPedaling = value }
@@ -151,6 +178,9 @@ public class SettingsManager: SettingsProvider {
         self.defaults = defaults
         self.secretStore = secretStore
         self.geminiApiKey = secretStore.readString(service: "com.fitnessdevicelab.gemini", account: "api_key")
+        self.intervalsApiKey = secretStore.readString(service: "com.fitnessdevicelab.intervals", account: "api_key")
+        let savedAthleteID = defaults.string(forKey: "intervalsAthleteID")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.intervalsAthleteID = (savedAthleteID?.isEmpty == false ? savedAthleteID : nil) ?? "0"
 
         let savedFTP = defaults.double(forKey: "userFTP")
         self.userFTP = savedFTP > 0 ? savedFTP : 250.0
