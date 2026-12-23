@@ -66,6 +66,7 @@ public class DiscoveredPeripheral: NSObject, Identifiable, SensorPeripheral {
     public var controlPointCharacteristic: CBCharacteristic?
     public var powerControlPointCharacteristic: CBCharacteristic?
     public var calibrationState: CalibrationState = .idle
+    private var pendingCalibrationWrite: Bool = false
     
     public var supportsCalibration: Bool {
         powerControlPointCharacteristic != nil
@@ -96,6 +97,7 @@ public class DiscoveredPeripheral: NSObject, Identifiable, SensorPeripheral {
         controlPointCharacteristic = nil
         powerControlPointCharacteristic = nil
         calibrationState = .idle
+        pendingCalibrationWrite = false
         ftmsHandler.resetControlState()
         powerHandler.reset()
     }
@@ -175,13 +177,16 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
         for characteristic in characteristics {
             if characteristic.uuid == Self.fitnessMachineControlPointUUID {
                 self.controlPointCharacteristic = characteristic
-                peripheral.setNotifyValue(true, for: characteristic)
-            }
-            if characteristic.uuid == Self.cyclingPowerControlPointUUID {
-                self.powerControlPointCharacteristic = characteristic
                 if characteristic.properties.contains(.indicate) || characteristic.properties.contains(.notify) {
                     peripheral.setNotifyValue(true, for: characteristic)
                 }
+                continue
+            }
+            if characteristic.uuid == Self.cyclingPowerControlPointUUID {
+                // Defer enabling indications on 0x2A66 until calibration is explicitly requested
+                // so power meters like Garmin Vector 3 aren't destabilized during initial connection.
+                self.powerControlPointCharacteristic = characteristic
+                continue
             }
             
             if characteristic.properties.contains(.read) {
@@ -246,7 +251,30 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
             return
         }
         calibrationState = .calibrating
-        peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: cp, type: .withResponse)
+        if cp.isNotifying {
+            pendingCalibrationWrite = false
+            peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: cp, type: .withResponse)
+        } else if cp.properties.contains(.indicate) || cp.properties.contains(.notify) {
+            pendingCalibrationWrite = true
+            peripheral.setNotifyValue(true, for: cp)
+        } else {
+            pendingCalibrationWrite = false
+            peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: cp, type: .withResponse)
+        }
+    }
+    
+    public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == Self.cyclingPowerControlPointUUID, pendingCalibrationWrite else { return }
+        pendingCalibrationWrite = false
+        if let error {
+            calibrationState = .failed("Calibration unavailable: \(error.localizedDescription)")
+            return
+        }
+        guard isConnected else {
+            calibrationState = .failed("Sensor disconnected")
+            return
+        }
+        peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: characteristic, type: .withResponse)
     }
 }
 

@@ -132,13 +132,16 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     private var centralManager: CBCentralManager?
     private var pendingScan = false
     internal var pendingConnectionIDs: Set<UUID> = []
+    internal let connectionTimeout: Duration
+    private var connectionTimeoutTasks: [UUID: Task<Void, Never>] = [:]
     
     private let serviceUUIDs = [
         CBUUID(string: "180D"), CBUUID(string: "1818"), 
         CBUUID(string: "1826"), CBUUID(string: "1816")
     ]
     
-    override init() {
+    init(connectionTimeout: Duration = .seconds(15)) {
+        self.connectionTimeout = connectionTimeout
         super.init()
         let manager = CBCentralManager(delegate: self, queue: .main)
         self.centralManager = manager
@@ -150,10 +153,63 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
         peripherals.removeAll { !$0.isConnected && !pendingConnectionIDs.contains($0.id) }
     }
     
+    /// Surfaces peripherals already connected at the OS level (e.g., held by another app or cached by iOS/macOS)
+    /// so they appear in the device list even if they are not currently broadcasting advertisements.
+    private func recoverSystemConnectedPeripherals(from central: CBCentralManager) {
+        let systemConnected = central.retrieveConnectedPeripherals(withServices: serviceUUIDs)
+        for peripheral in systemConnected {
+            if let existing = peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
+                existing.peripheral.delegate = existing
+                existing.lastSeen = Date()
+                if let name = peripheral.name, !name.isEmpty, existing.name == "Unknown Device" {
+                    existing.name = name
+                }
+            } else {
+                let discovered = DiscoveredPeripheral(peripheral: peripheral, rssi: NSNumber(value: -50))
+                discovered.lastSeen = Date()
+                peripherals.append(discovered)
+            }
+        }
+    }
+    
+    /// Schedules a bounded timeout for a user-initiated BLE connection so a missed handshake never leaves
+    /// the sensor stuck in a permanent "Connecting" state (CoreBluetooth `connect(_:options:)` never times out).
+    @discardableResult
+    internal func scheduleConnectionTimeout(for id: UUID, name: String) -> Task<Void, Never> {
+        connectionTimeoutTasks[id]?.cancel()
+        let timeout = connectionTimeout
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, let self, self.pendingConnectionIDs.contains(id) else { return }
+            self.connectionTimeoutTasks.removeValue(forKey: id)
+            self.pendingConnectionIDs.remove(id)
+            if let disc = self.peripherals.first(where: { $0.id == id }) as? DiscoveredPeripheral {
+                disc.expectedDisconnect = true
+                self.centralManager?.cancelPeripheralConnection(disc.peripheral)
+            }
+            self.onError?(.connectionFailed(name))
+            self.onUpdate?()
+        }
+        connectionTimeoutTasks[id] = task
+        return task
+    }
+    
+    private func cancelConnectionTimeout(for id: UUID) {
+        connectionTimeoutTasks.removeValue(forKey: id)?.cancel()
+    }
+    
+    private func cancelAllConnectionTimeouts() {
+        for task in connectionTimeoutTasks.values {
+            task.cancel()
+        }
+        connectionTimeoutTasks.removeAll()
+    }
+    
     func startScanning() {
         guard let centralManager else { return }
         if centralManager.state == .poweredOn {
             pruneUnconnectedPeripherals()
+            recoverSystemConnectedPeripherals(from: centralManager)
             isScanning = true
             centralManager.scanForPeripherals(withServices: serviceUUIDs, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
             onUpdate?()
@@ -170,16 +226,36 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     }
     
     func connect(peripheral: any SensorPeripheral) {
-        if let disc = peripheral as? DiscoveredPeripheral {
-            pendingConnectionIDs.insert(disc.id)
-            centralManager?.connect(disc.peripheral, options: nil)
+        guard let disc = peripheral as? DiscoveredPeripheral else { return }
+        guard let centralManager, centralManager.state == .poweredOn else {
+            onError?(.poweredOff)
             onUpdate?()
+            return
         }
+        
+        disc.peripheral.delegate = disc
+        
+        if disc.peripheral.state == .connected {
+            cancelConnectionTimeout(for: disc.id)
+            pendingConnectionIDs.remove(disc.id)
+            disc.isConnected = true
+            disc.expectedDisconnect = false
+            disc.discoverServices()
+            onUpdate?()
+            return
+        }
+        
+        disc.expectedDisconnect = false
+        pendingConnectionIDs.insert(disc.id)
+        centralManager.connect(disc.peripheral, options: nil)
+        scheduleConnectionTimeout(for: disc.id, name: disc.name)
+        onUpdate?()
     }
     
     func disconnect(peripheral: any SensorPeripheral) {
         if let disc = peripheral as? DiscoveredPeripheral {
             disc.expectedDisconnect = true
+            cancelConnectionTimeout(for: disc.id)
             pendingConnectionIDs.remove(disc.id)
             centralManager?.cancelPeripheralConnection(disc.peripheral)
             onUpdate?()
@@ -196,6 +272,7 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
         } else if state != .poweredOn {
             isScanning = false
             if state == .poweredOff || state == .resetting {
+                cancelAllConnectionTimeouts()
                 pendingConnectionIDs.removeAll()
             }
         }
@@ -214,9 +291,10 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
         }
         
         if let existing = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
+            existing.peripheral.delegate = existing
             existing.rssi = RSSI
             existing.lastSeen = Date()
-            if let name = peripheral.name, existing.name == "Unknown Device" {
+            if let name = peripheral.name, !name.isEmpty, existing.name == "Unknown Device" {
                 existing.name = name
             }
             existing.capabilities.formUnion(discoveredCapabilities)
@@ -230,6 +308,7 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     }
     
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        cancelConnectionTimeout(for: peripheral.identifier)
         pendingConnectionIDs.remove(peripheral.identifier)
         if let discovered = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             discovered.isConnected = true
@@ -240,6 +319,7 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     }
     
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        cancelConnectionTimeout(for: peripheral.identifier)
         pendingConnectionIDs.remove(peripheral.identifier)
         let name = peripheral.name ?? "Unknown Device"
         onError?(.connectionFailed(name))
@@ -247,6 +327,7 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     }
     
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        cancelConnectionTimeout(for: peripheral.identifier)
         pendingConnectionIDs.remove(peripheral.identifier)
         if let discovered = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             let wasConnected = discovered.isConnected
