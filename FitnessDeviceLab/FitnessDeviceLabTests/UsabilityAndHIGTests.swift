@@ -90,6 +90,30 @@ struct UsabilityAndHIGTests {
         #expect(homeSummary.referenceFTP == 250)
         #expect(homeSummary.referenceFTPLabel == "Home FTP")
         #expect(homeSummary.localFTP < 250)
+        
+        // Hero subtitle stability: small GPS altitude jitter near home must not flicker "HOME ...W"
+        #expect(AltitudeContextSummary.adjustedPowerSubtitle(
+            adjustedPower: 201,
+            currentAltitude: 1615,
+            ftpAltitude: 1600,
+            reference: .home
+        ) == nil)
+        
+        // At 1600m with Sea Level reference, subtitle stays present even at 0W (coasting)
+        #expect(AltitudeContextSummary.adjustedPowerSubtitle(
+            adjustedPower: 0,
+            currentAltitude: 1600,
+            ftpAltitude: 1600,
+            reference: .seaLevel
+        ) == "SL 0W")
+        
+        // Traveling well above home altitude shows Home equivalent power consistently
+        #expect(AltitudeContextSummary.adjustedPowerSubtitle(
+            adjustedPower: 220,
+            currentAltitude: 2500,
+            ftpAltitude: 1600,
+            reference: .home
+        ) == "HOME 220W")
     }
     
     // MARK: - Dual Sensor Comparison Calculator & Overlay Metrics

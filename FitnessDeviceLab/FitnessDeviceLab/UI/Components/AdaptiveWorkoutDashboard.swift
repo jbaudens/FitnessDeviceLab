@@ -197,10 +197,13 @@ struct AdaptiveWorkoutDashboard: View {
         let adj3s = altitudeReference == .seaLevel
             ? (recorder.engine.liveSeaLevel.power3s ?? recorder.engine.liveSeaLevel.instant)
             : (recorder.engine.liveHome.power3s ?? recorder.engine.liveHome.instant)
-        let adjSubtitle: String? = {
-            guard let actual = actual3s, let adj = adj3s, abs(adj - actual) >= 1 else { return nil }
-            return "\(altitudeReference.shortLabel) \(adj)W"
-        }()
+        let adjSubtitle = AltitudeContextSummary.adjustedPowerSubtitle(
+            adjustedPower: adj3s,
+            currentAltitude: recorder.engine.currentAltitude,
+            ftpAltitude: settings.ftpAltitude,
+            reference: altitudeReference
+        )
+        let reservePowerSubtitle = recorder.powerSource != nil
         
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -228,7 +231,8 @@ struct AdaptiveWorkoutDashboard: View {
                         unit: "W",
                         color: .powerAccent,
                         subtitle: adjSubtitle,
-                        subtitleColor: .teal
+                        subtitleColor: .teal,
+                        reserveSubtitleSpace: reservePowerSubtitle
                     )
                 }
                 if recorder.hrSource != nil {
@@ -236,7 +240,8 @@ struct AdaptiveWorkoutDashboard: View {
                         label: "HR",
                         value: (recorder.engine.currentHR ?? recorder.hrSource?.heartRate).map(String.init) ?? "--",
                         unit: "BPM",
-                        color: .red
+                        color: .red,
+                        reserveSubtitleSpace: reservePowerSubtitle
                     )
                 }
                 if recorder.cadenceSource != nil {
@@ -244,7 +249,8 @@ struct AdaptiveWorkoutDashboard: View {
                         label: "CAD",
                         value: (recorder.engine.currentCadence ?? recorder.cadenceSource?.cadence).map(String.init) ?? "--",
                         unit: "RPM",
-                        color: .blue
+                        color: .blue,
+                        reserveSubtitleSpace: reservePowerSubtitle
                     )
                 }
             }
@@ -282,10 +288,11 @@ struct AdaptiveWorkoutDashboard: View {
         let adj3s = altitudeReference == .seaLevel
             ? (recorder.engine.liveSeaLevel.power3s ?? recorder.engine.liveSeaLevel.instant)
             : (recorder.engine.liveHome.power3s ?? recorder.engine.liveHome.instant)
-        let showAdj: Bool = {
-            guard let actual = actual3s, let adj = adj3s else { return false }
-            return abs(adj - actual) >= 1
-        }()
+        let showAdj = AltitudeContextSummary.hasMeaningfulPowerAdjustment(
+            currentAltitude: recorder.engine.currentAltitude,
+            ftpAltitude: settings.ftpAltitude,
+            reference: altitudeReference
+        ) && adj3s != nil
         let hr = recorder.engine.currentHR ?? recorder.hrSource?.heartRate
         
         return VStack(alignment: .leading, spacing: 4) {
@@ -603,6 +610,7 @@ struct QuickMetricView: View {
     let color: Color
     var subtitle: String? = nil
     var subtitleColor: Color = .secondary
+    var reserveSubtitleSpace: Bool = false
     
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
@@ -619,6 +627,11 @@ struct QuickMetricView: View {
                     .font(.caption2.weight(.bold))
                     .monospacedDigit()
                     .foregroundColor(subtitleColor)
+            } else if reserveSubtitleSpace {
+                Text(" ")
+                    .font(.caption2.weight(.bold))
+                    .opacity(0)
+                    .accessibilityHidden(true)
             }
         }
         .accessibilityElement(children: .combine)

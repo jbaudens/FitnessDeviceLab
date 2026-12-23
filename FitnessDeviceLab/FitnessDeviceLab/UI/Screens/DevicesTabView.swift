@@ -179,7 +179,7 @@ struct PeripheralCardView: View {
                             HStack(spacing: 6) {
                                 ProgressView()
                                     .controlSize(.small)
-                                Text("Connecting...")
+                                Text("Cancel")
                                     .fontWeight(.bold)
                             }
                         } else {
@@ -188,9 +188,9 @@ struct PeripheralCardView: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    .tint(peripheral.isConnected ? .red : .blue)
+                    .tint(peripheral.isConnected ? .red : (connecting ? .orange : .blue))
                     .controlSize(.small)
-                    .disabled(connecting)
+                    .accessibilityLabel(connecting ? "Cancel connecting to \(peripheral.name)" : (peripheral.isConnected ? "Disconnect \(peripheral.name)" : "Connect \(peripheral.name)"))
                     .accessibilityIdentifier("connect_button_\(peripheral.name.replacingOccurrences(of: " ", with: "_").lowercased())")
                 }
             }

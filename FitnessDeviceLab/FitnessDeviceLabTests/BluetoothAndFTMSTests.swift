@@ -291,6 +291,52 @@ struct BluetoothAndFTMSTests {
         #expect(!remainingIDs.contains(staleDisconnected.id))
     }
     
+    @Test func testRealBluetoothDriverConnectionTimeoutClearsPendingStateAndReportsError() async {
+        let driver = RealBluetoothDriver(connectionTimeout: .milliseconds(25))
+        let vector = MockTrainer(name: "Vector 3")
+        vector.isConnected = false
+        driver.peripherals = [vector]
+        driver.pendingConnectionIDs.insert(vector.id)
+        
+        var reportedError: AppError.BluetoothError?
+        var updateCount = 0
+        driver.onError = { reportedError = $0 }
+        driver.onUpdate = { updateCount += 1 }
+        
+        let timeoutTask = driver.scheduleConnectionTimeout(for: vector.id, name: vector.name)
+        await timeoutTask.value
+        
+        #expect(!driver.pendingConnectionIDs.contains(vector.id))
+        #expect(updateCount >= 1)
+        if case .connectionFailed(let name) = reportedError {
+            #expect(name == "Vector 3")
+        } else {
+            Issue.record("Expected connectionFailed error after timeout")
+        }
+    }
+    
+    @Test func testDevicesViewModelToggleCancelsInFlightConnectingPeripheral() {
+        let settings = MockSettingsProvider()
+        let driver = MockBluetoothDriver(state: .poweredOn)
+        let manager = BluetoothManager(settings: settings, errorManager: ErrorManager(), driver: driver)
+        let vm = DevicesViewModel(bluetoothManager: manager)
+        
+        let vector = MockTrainer(name: "Vector 3")
+        vector.isConnected = false
+        driver.peripherals = [vector]
+        driver.onUpdate?()
+        
+        // First tap initiates connection
+        vm.toggleConnection(for: vector)
+        #expect(vm.isConnecting(vector) == true)
+        #expect(driver.connectedPeripheralIDs == [vector.id])
+        
+        // Second tap while still connecting cancels the hung connection attempt
+        vm.toggleConnection(for: vector)
+        #expect(vm.isConnecting(vector) == false)
+        #expect(driver.disconnectedPeripheralIDs == [vector.id])
+    }
+    
     @Test func testRemoveSimulatedDeviceDisconnectsAndRemoves() {
         let settings = MockSettingsProvider()
         let errorManager = ErrorManager()

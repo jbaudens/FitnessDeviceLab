@@ -258,10 +258,11 @@ public class DataFieldEngine {
             self.liveSeaLevel.power10s = self.liveStandard.power10s.map { Int(round(Double($0) / currentRatio)) }
             self.liveSeaLevel.power30s = self.liveStandard.power30s.map { Int(round(Double($0) / currentRatio)) }
             
-            // Home
-            self.liveHome.power3s = self.liveSeaLevel.power3s.map { Int(round(Double($0) * homeRatio)) }
-            self.liveHome.power10s = self.liveSeaLevel.power10s.map { Int(round(Double($0) * homeRatio)) }
-            self.liveHome.power30s = self.liveSeaLevel.power30s.map { Int(round(Double($0) * homeRatio)) }
+            // Home (computed directly from standard power to avoid double-rounding through sea level)
+            let homeScale = homeRatio / currentRatio
+            self.liveHome.power3s = self.liveStandard.power3s.map { Int(round(Double($0) * homeScale)) }
+            self.liveHome.power10s = self.liveStandard.power10s.map { Int(round(Double($0) * homeScale)) }
+            self.liveHome.power30s = self.liveStandard.power30s.map { Int(round(Double($0) * homeScale)) }
         }
         
         // Do not accumulate session or lap totals before recording starts or while paused
@@ -506,10 +507,11 @@ public class DataFieldEngine {
                 live.seaLevel.power10s = live.standard.power10s.map { Int(round(Double($0) / currentRatio)) }
                 live.seaLevel.power30s = live.standard.power30s.map { Int(round(Double($0) / currentRatio)) }
                 
-                // Populate Home Rolling (derived from sea level using home ratio)
-                live.home.power3s = live.seaLevel.power3s.map { Int(round(Double($0) * homeRatio)) }
-                live.home.power10s = live.seaLevel.power10s.map { Int(round(Double($0) * homeRatio)) }
-                live.home.power30s = live.seaLevel.power30s.map { Int(round(Double($0) * homeRatio)) }
+                // Populate Home Rolling (computed directly from standard power to avoid double-rounding)
+                let homeScale = homeRatio / currentRatio
+                live.home.power3s = live.standard.power3s.map { Int(round(Double($0) * homeScale)) }
+                live.home.power10s = live.standard.power10s.map { Int(round(Double($0) * homeScale)) }
+                live.home.power30s = live.standard.power30s.map { Int(round(Double($0) * homeScale)) }
                 
                 if powerSamples.count >= 30 {
                     let duration = activeDuration > 0 ? activeDuration : Double(powerSamples.count)

@@ -136,38 +136,31 @@ public class WorkoutPlayerViewModel {
         result.reserveCapacity(Int(totalDuration / stableBucketDuration) + 2)
         
         var currentBucketStartTime = firstTime
-        var bestPointInBucket: Trackpoint?
-        var maxImportance: Double = -1.0
+        var bucket: [Trackpoint] = []
         
         for p in points {
             let offset = p.time.timeIntervalSince(currentBucketStartTime)
             
             if offset >= stableBucketDuration {
-                // Close current bucket
-                if let best = bestPointInBucket {
-                    result.append(best)
+                // Close current bucket with unbiased mean values
+                if let averaged = averageBucket(bucket) {
+                    result.append(averaged)
                 }
                 
                 // Start new bucket
                 currentBucketStartTime += (floor(offset / stableBucketDuration) * stableBucketDuration)
-                bestPointInBucket = p
-                maxImportance = calculateImportance(p)
+                bucket = [p]
             } else {
-                // Update best point in current bucket
-                let importance = calculateImportance(p)
-                if importance > maxImportance {
-                    maxImportance = importance
-                    bestPointInBucket = p
-                }
+                bucket.append(p)
             }
         }
         
-        // Flush the final in-progress bucket's peak point
-        if let best = bestPointInBucket, result.last?.id != best.id {
-            result.append(best)
+        // Flush the final in-progress bucket
+        if let averaged = averageBucket(bucket) {
+            result.append(averaged)
         }
         
-        // Always include the absolute last point
+        // Always include the absolute last point so the live right edge stays current
         if let last = points.last, result.last?.id != last.id {
             result.append(last)
         }
@@ -175,13 +168,42 @@ public class WorkoutPlayerViewModel {
         return result
     }
     
-    private func calculateImportance(_ p: Trackpoint) -> Double {
-        // Importance is a heuristic to pick the most "interesting" point in a bucket.
-        // We favor peaks in Power, but also check for HR and DFA Alpha-1 presence.
-        let pwr = Double(p.power ?? 0)
-        let hr = Double(p.hr ?? 0)
-        let dfa = p.dfaAlpha1 != nil ? 100.0 : 0.0 // Prioritize points with DFA a1 data
-        return pwr + (hr * 0.5) + dfa
+    /// Averages numeric telemetry across a time bucket so downsampled traces stay centered
+    /// on workout intervals instead of shifting upward toward per-bucket noise peaks.
+    private func averageBucket(_ bucket: [Trackpoint]) -> Trackpoint? {
+        guard let first = bucket.first, let last = bucket.last else { return nil }
+        guard bucket.count > 1 else { return first }
+        
+        var hrSum = 0, hrCount = 0
+        var powerSum = 0, powerCount = 0
+        var cadenceSum = 0, cadenceCount = 0
+        var altitudeSum = 0.0, altitudeCount = 0
+        var speedSum = 0.0, speedCount = 0
+        var balanceSum = 0.0, balanceCount = 0
+        var dfaSum = 0.0, dfaCount = 0
+        
+        for pt in bucket {
+            if let hr = pt.hr { hrSum += hr; hrCount += 1 }
+            if let pwr = pt.power { powerSum += pwr; powerCount += 1 }
+            if let cad = pt.cadence { cadenceSum += cad; cadenceCount += 1 }
+            if let alt = pt.altitude { altitudeSum += alt; altitudeCount += 1 }
+            if let spd = pt.speed { speedSum += spd; speedCount += 1 }
+            if let bal = pt.powerBalance { balanceSum += bal; balanceCount += 1 }
+            if let dfa = pt.dfaAlpha1 { dfaSum += dfa; dfaCount += 1 }
+        }
+        
+        let midpoint = first.time.addingTimeInterval(last.time.timeIntervalSince(first.time) / 2.0)
+        return Trackpoint(
+            id: first.id,
+            time: midpoint,
+            hr: hrCount > 0 ? Int(round(Double(hrSum) / Double(hrCount))) : nil,
+            power: powerCount > 0 ? Int(round(Double(powerSum) / Double(powerCount))) : nil,
+            cadence: cadenceCount > 0 ? Int(round(Double(cadenceSum) / Double(cadenceCount))) : nil,
+            altitude: altitudeCount > 0 ? altitudeSum / Double(altitudeCount) : nil,
+            speed: speedCount > 0 ? speedSum / Double(speedCount) : nil,
+            powerBalance: balanceCount > 0 ? balanceSum / Double(balanceCount) : nil,
+            dfaAlpha1: dfaCount > 0 ? dfaSum / Double(dfaCount) : nil
+        )
     }
     
     // MARK: - Role-Specific Adaptor Lists for UI Pickers (Connected Only)

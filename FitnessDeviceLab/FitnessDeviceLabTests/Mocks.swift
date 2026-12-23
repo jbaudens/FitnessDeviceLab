@@ -122,6 +122,7 @@ final class MockBluetoothDriver: BluetoothDriver {
     var state: CBManagerState
     var isScanning: Bool = false
     var peripherals: [any SensorPeripheral] = []
+    var pendingConnectionIDs: Set<UUID> = []
     var onUpdate: (() -> Void)?
     var onError: ((AppError.BluetoothError) -> Void)?
     
@@ -148,10 +149,14 @@ final class MockBluetoothDriver: BluetoothDriver {
     
     func connect(peripheral: any SensorPeripheral) {
         connectedPeripheralIDs.append(peripheral.id)
+        pendingConnectionIDs.insert(peripheral.id)
+        onUpdate?()
     }
     
     func disconnect(peripheral: any SensorPeripheral) {
         disconnectedPeripheralIDs.append(peripheral.id)
+        pendingConnectionIDs.remove(peripheral.id)
+        onUpdate?()
     }
     
     func simulateStateChange(_ newState: CBManagerState) {

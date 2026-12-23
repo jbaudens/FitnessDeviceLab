@@ -128,7 +128,7 @@ struct WorkoutPlayerViewModelTests {
         return (vm, manager, driver)
     }
     
-    @Test func downsamplePreservesSmallArraysAndCompressesLongSessionsWithPeakPreservation() {
+    @Test func downsamplePreservesSmallArraysAndAveragesLongSessionsWithoutUpwardBias() {
         let (vm, _, _) = makeSUT()
         let start = Date(timeIntervalSince1970: 1_710_792_000)
         
@@ -136,17 +136,22 @@ struct WorkoutPlayerViewModelTests {
         let small = (0..<100).map { Trackpoint(time: start.addingTimeInterval(Double($0)), power: 200) }
         #expect(vm.downsample(small, targetCount: 500).count == 100)
         
-        // 1500s (25 min) -> 5s buckets (~300 points), spike at t=12 should win its bucket, final point preserved
+        // 1500s (25 min) -> 5s buckets (~300 points) with symmetric ±15W ERG oscillation around 200W.
+        // Bucket averaging must remain centered at 200W rather than drifting upward toward per-bucket peaks.
+        let noisePattern = [-15, -5, 0, 5, 15]
         let longPoints: [Trackpoint] = (0..<1500).map { i in
-            let power = (i == 12) ? 950 : 200
+            let power = 200 + noisePattern[i % noisePattern.count]
             let dfa: Double? = (i == 102) ? 0.72 : nil
             return Trackpoint(time: start.addingTimeInterval(Double(i)), hr: 140, power: power, dfaAlpha1: dfa)
         }
         let downsampled = vm.downsample(longPoints, targetCount: 500)
         #expect(downsampled.count < longPoints.count)
         #expect(downsampled.count <= 500)
-        #expect(downsampled.contains(where: { $0.power == 950 }), "Peak sprint point should be preserved by importance heuristic")
-        #expect(downsampled.contains(where: { $0.dfaAlpha1 != nil }), "DFA a1 point should be prioritized in its bucket")
+        
+        let downsampledPowers = downsampled.dropLast().compactMap(\.power)
+        let avgDownsampledPower = Double(downsampledPowers.reduce(0, +)) / Double(downsampledPowers.count)
+        #expect(abs(avgDownsampledPower - 200.0) < 1.0, "Downsampled power trace should stay centered at 200W without upward bias")
+        #expect(downsampled.contains(where: { $0.dfaAlpha1 != nil }), "DFA a1 point should be preserved in its bucket")
         #expect(downsampled.last?.id == longPoints.last?.id, "Absolute last point must always be included")
         
         // Ultra-long 12-hour ride -> 60s bucket cap

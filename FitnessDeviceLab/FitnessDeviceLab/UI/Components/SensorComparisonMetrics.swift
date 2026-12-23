@@ -84,6 +84,38 @@ public struct AltitudeContextSummary: Equatable, Sendable {
             referenceFTPLabel: reference == .seaLevel ? "SL FTP" : "Home FTP"
         )
     }
+    
+    /// Returns true when current elevation and the selected reference elevation differ by at least 0.5%
+    /// equivalent power, preventing 1W GPS/barometer jitter from flickering the hero subtitle.
+    public static func hasMeaningfulPowerAdjustment(
+        currentAltitude: Double?,
+        ftpAltitude: Double,
+        reference: AltitudePowerReference
+    ) -> Bool {
+        let altMeters = max(0, currentAltitude ?? 0)
+        let currentRatio = DataFieldEngine.getAltitudeRatio(meters: altMeters)
+        let referenceRatio = reference == .seaLevel ? 1.0 : DataFieldEngine.getAltitudeRatio(meters: ftpAltitude)
+        let scaleFactor = referenceRatio / currentRatio
+        return abs(scaleFactor - 1.0) >= 0.005
+    }
+    
+    /// Formats a stable altitude-adjusted power subtitle (e.g., "SL 215W" or "HOME 210W") when the
+    /// altitude ratio differs meaningfully from 1.0, or returns `nil` when adjustment is negligible.
+    public static func adjustedPowerSubtitle(
+        adjustedPower: Int?,
+        currentAltitude: Double?,
+        ftpAltitude: Double,
+        reference: AltitudePowerReference
+    ) -> String? {
+        guard hasMeaningfulPowerAdjustment(
+            currentAltitude: currentAltitude,
+            ftpAltitude: ftpAltitude,
+            reference: reference
+        ), let adj = adjustedPower else {
+            return nil
+        }
+        return "\(reference.shortLabel) \(adj)W"
+    }
 }
 
 /// Pure calculation helpers for live Set A vs Set B comparison badges and row deltas.

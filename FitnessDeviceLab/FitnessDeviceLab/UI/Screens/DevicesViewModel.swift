@@ -61,7 +61,7 @@ public class DevicesViewModel {
     }
     
     public func toggleConnection(for peripheral: any SensorPeripheral) {
-        if peripheral.isConnected {
+        if peripheral.isConnected || isConnecting(peripheral) {
             bluetoothManager.disconnect(peripheral: peripheral)
         } else {
             bluetoothManager.connect(peripheral: peripheral)
