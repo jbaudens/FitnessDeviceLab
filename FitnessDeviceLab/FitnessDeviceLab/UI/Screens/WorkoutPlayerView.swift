@@ -488,23 +488,24 @@ struct WorkoutPlayerContentView: View {
             // Status Dashboard (Top)
             if let workout = viewModel.workoutManager.selectedWorkout {
                 WorkoutTargetHeader(workoutManager: viewModel.workoutManager, workout: workout)
-                    .padding()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                     .background(Color.secondary.opacity(0.05))
             } else {
                 FreeRideHeader(workoutManager: viewModel.workoutManager)
-                    .padding()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                     .background(Color.secondary.opacity(0.05))
             }
             
-            SensorConnectionStatusBar(
-                recorderA: viewModel.workoutManager.recorderA,
-                recorderB: viewModel.workoutManager.recorderB,
-                trainer: viewModel.workoutManager.trainerController.trainer
-            )
-            .padding(.top, 4)
+            Divider()
             
-            AdaptiveWorkoutDashboard(viewModel: viewModel, settings: viewModel.settings)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            AdaptiveWorkoutDashboard(
+                viewModel: viewModel,
+                settings: viewModel.settings,
+                profileRepository: resolvedProfileRepository
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             
             // Fixed Bottom Zone (Cockpit & Controls)
             VStack(spacing: 0) {
@@ -528,6 +529,15 @@ struct WorkoutPlayerContentView: View {
         }
         .navigationTitle(viewModel.workoutManager.selectedWorkout?.name ?? "Free Ride")
         .inlineNavigationBarTitle()
+        .toolbar {
+            ToolbarItem(placement: .adaptiveTrailing) {
+                SensorConnectionStatusBar(
+                    recorderA: viewModel.workoutManager.recorderA,
+                    recorderB: viewModel.workoutManager.recorderB,
+                    trainer: viewModel.workoutManager.trainerController.trainer
+                )
+            }
+        }
     }
     
     private var standbyBanner: some View {

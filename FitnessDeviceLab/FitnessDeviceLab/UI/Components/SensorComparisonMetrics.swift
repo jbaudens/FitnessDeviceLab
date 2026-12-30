@@ -42,6 +42,7 @@ public struct AltitudeContextSummary: Equatable, Sendable {
     public let localFTP: Int
     public let referenceFTP: Int
     public let referenceFTPLabel: String
+    public let ftpSummaryText: String
     
     public static func compute(
         currentAltitude: Double?,
@@ -56,7 +57,31 @@ public struct AltitudeContextSummary: Equatable, Sendable {
         
         let slFTP = userFTP / homeRatio
         let localFTP = slFTP * currentRatio
-        let refFTP = reference == .seaLevel ? slFTP : userFTP
+        let localFTPInt = Int(round(localFTP))
+        let homeFTPInt = Int(round(userFTP))
+        let slFTPInt = Int(round(slFTP))
+        
+        let refFTPInt: Int
+        let refLabel: String
+        let summaryText: String
+        switch reference {
+        case .current:
+            refFTPInt = localFTPInt
+            refLabel = "Local FTP"
+            if abs(homeRatio - currentRatio) < 0.005 {
+                summaryText = "Local FTP \(localFTPInt)W · At Home Alt."
+            } else {
+                summaryText = "Local FTP \(localFTPInt)W · Home FTP \(homeFTPInt)W"
+            }
+        case .home:
+            refFTPInt = homeFTPInt
+            refLabel = "Home FTP"
+            summaryText = "Local FTP \(localFTPInt)W · Home FTP \(homeFTPInt)W"
+        case .seaLevel:
+            refFTPInt = slFTPInt
+            refLabel = "SL FTP"
+            summaryText = "Local FTP \(localFTPInt)W · SL FTP \(slFTPInt)W"
+        }
         
         let displayElevation: String
         if let currentAltitude {
@@ -79,9 +104,10 @@ public struct AltitudeContextSummary: Equatable, Sendable {
             elevationText: displayElevation,
             isAtAltitude: isAtAltitude,
             capacityBadgeText: capacityBadgeText,
-            localFTP: Int(round(localFTP)),
-            referenceFTP: Int(round(refFTP)),
-            referenceFTPLabel: reference == .seaLevel ? "SL FTP" : "Home FTP"
+            localFTP: localFTPInt,
+            referenceFTP: refFTPInt,
+            referenceFTPLabel: refLabel,
+            ftpSummaryText: summaryText
         )
     }
     
@@ -92,6 +118,7 @@ public struct AltitudeContextSummary: Equatable, Sendable {
         ftpAltitude: Double,
         reference: AltitudePowerReference
     ) -> Bool {
+        guard reference != .current else { return false }
         let altMeters = max(0, currentAltitude ?? 0)
         let currentRatio = DataFieldEngine.getAltitudeRatio(meters: altMeters)
         let referenceRatio = reference == .seaLevel ? 1.0 : DataFieldEngine.getAltitudeRatio(meters: ftpAltitude)
@@ -115,6 +142,24 @@ public struct AltitudeContextSummary: Equatable, Sendable {
             return nil
         }
         return "\(reference.shortLabel) \(adj)W"
+    }
+    
+    /// Formats a subtle raw measured power subtitle (e.g., "ACT 200W") when the dashboard is displaying
+    /// Home- or Sea-Level-normalized power at a meaningfully different elevation.
+    public static func actualPowerSubtitle(
+        actualPower: Int?,
+        currentAltitude: Double?,
+        ftpAltitude: Double,
+        reference: AltitudePowerReference
+    ) -> String? {
+        guard hasMeaningfulPowerAdjustment(
+            currentAltitude: currentAltitude,
+            ftpAltitude: ftpAltitude,
+            reference: reference
+        ), let actual = actualPower else {
+            return nil
+        }
+        return "ACT \(actual)W"
     }
 }
 
@@ -259,6 +304,24 @@ public enum SensorComparisonCalculator {
             return ("Δ \(sign)\(rounded)W (\(pctSign)\(String(format: "%.1f", pct))%)", sev)
         }
         return ("Δ \(sign)\(rounded)W", abs(diff) <= 2.0 ? .good : .caution)
+    }
+    
+    /// Formats a compact per-lap HR average delta badge for LapsHistoryView.
+    public static func lapHRDeltaBadge(avgHRA: Double?, avgHRB: Double?) -> (text: String, severity: DeltaSeverity)? {
+        guard let a = avgHRA, let b = avgHRB else { return nil }
+        let diff = a - b
+        let rounded = Int(round(diff))
+        let sign = rounded > 0 ? "+" : ""
+        return ("HR \(sign)\(rounded)", hrSeverity(absDelta: abs(diff)))
+    }
+    
+    /// Formats a compact per-lap cadence average delta badge for LapsHistoryView.
+    public static func lapCadenceDeltaBadge(avgCadA: Double?, avgCadB: Double?) -> (text: String, severity: DeltaSeverity)? {
+        guard let a = avgCadA, let b = avgCadB else { return nil }
+        let diff = a - b
+        let rounded = Int(round(diff))
+        let sign = rounded > 0 ? "+" : ""
+        return ("CAD \(sign)\(rounded)", cadenceSeverity(absDelta: abs(diff)))
     }
     
     // MARK: - Private Helpers

@@ -55,6 +55,9 @@ public final class ActivityProfileRepository {
             name: "\(profile.name) (Copy)",
             iconName: profile.iconName,
             colorName: profile.colorName,
+            pinnedMetrics: profile.pinnedMetrics,
+            rideAnalyticsFields: profile.rideAnalyticsFields,
+            lapAnalyticsFields: profile.lapAnalyticsFields,
             pages: clonedPages,
             graphs: profile.graphs
         )

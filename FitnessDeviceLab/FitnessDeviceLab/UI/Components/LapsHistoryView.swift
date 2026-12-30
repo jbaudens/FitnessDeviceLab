@@ -3,7 +3,7 @@ import SwiftUI
 struct LapsHistoryView: View {
     @Bindable var workoutManager: WorkoutSessionManager
     let settings: SettingsProvider
-    var altitudeReference: AltitudePowerReference = .seaLevel
+    var altitudeReference: AltitudePowerReference = .current
     
     var body: some View {
         ScrollView {
@@ -70,10 +70,41 @@ private struct LapRowCard: View {
     }
     
     var body: some View {
-        let powerDeltaBadge: (text: String, severity: DeltaSeverity)? = (hasA && hasB)
+        let showPowerDelta = workoutManager.recorderA.powerSource != nil && workoutManager.recorderB.powerSource != nil
+        let showHRDelta = workoutManager.recorderA.hrSource != nil && workoutManager.recorderB.hrSource != nil
+        let showCadDelta = workoutManager.recorderA.cadenceSource != nil && workoutManager.recorderB.cadenceSource != nil
+        
+        let displayAvgA: Double? = {
+            switch altitudeReference {
+            case .current: return metricsA.standard.avgPower
+            case .home: return metricsA.home.avgPower
+            case .seaLevel: return metricsA.seaLevel.avgPower
+            }
+        }()
+        let displayAvgB: Double? = {
+            switch altitudeReference {
+            case .current: return metricsB.standard.avgPower
+            case .home: return metricsB.home.avgPower
+            case .seaLevel: return metricsB.seaLevel.avgPower
+            }
+        }()
+        
+        let powerDeltaBadge: (text: String, severity: DeltaSeverity)? = showPowerDelta
             ? SensorComparisonCalculator.lapPowerDeltaBadge(
-                avgPowerA: metricsA.standard.avgPower,
-                avgPowerB: metricsB.standard.avgPower
+                avgPowerA: displayAvgA,
+                avgPowerB: displayAvgB
+            )
+            : nil
+        let hrDeltaBadge: (text: String, severity: DeltaSeverity)? = showHRDelta
+            ? SensorComparisonCalculator.lapHRDeltaBadge(
+                avgHRA: metricsA.hr.avg,
+                avgHRB: metricsB.hr.avg
+            )
+            : nil
+        let cadDeltaBadge: (text: String, severity: DeltaSeverity)? = showCadDelta
+            ? SensorComparisonCalculator.lapCadenceDeltaBadge(
+                avgCadA: metricsA.cadence.avg,
+                avgCadB: metricsB.cadence.avg
             )
             : nil
         
@@ -102,13 +133,19 @@ private struct LapRowCard: View {
                 Spacer(minLength: 4)
                 
                 if let badge = powerDeltaBadge {
-                    Text(badge.text)
-                        .font(.system(.caption2, design: .monospaced).weight(.bold))
-                        .foregroundColor(badge.severity.color)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(badge.severity.color.opacity(0.12))
-                        .cornerRadius(5)
+                    deltaPill(text: badge.text, severity: badge.severity)
+                }
+            }
+            
+            if hrDeltaBadge != nil || cadDeltaBadge != nil {
+                HStack(spacing: 6) {
+                    if let badge = hrDeltaBadge {
+                        deltaPill(text: badge.text, severity: badge.severity)
+                    }
+                    if let badge = cadDeltaBadge {
+                        deltaPill(text: badge.text, severity: badge.severity)
+                    }
+                    Spacer(minLength: 0)
                 }
             }
             
@@ -176,6 +213,16 @@ private struct LapRowCard: View {
         }
     }
     
+    private func deltaPill(text: String, severity: DeltaSeverity) -> some View {
+        Text(text)
+            .font(.system(.caption2, design: .monospaced).weight(.bold))
+            .foregroundColor(severity.color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(severity.color.opacity(0.12))
+            .cornerRadius(5)
+    }
+    
     private func formatDuration(_ interval: TimeInterval) -> String {
         let m = Int(interval) / 60
         let s = Int(interval) % 60
@@ -187,14 +234,22 @@ struct LapSummaryColumn: View {
     let label: String
     let metrics: AggregatedMetrics
     let color: Color
-    var altitudeReference: AltitudePowerReference = .seaLevel
+    var altitudeReference: AltitudePowerReference = .current
     
     var body: some View {
         let m = metrics
-        let adjAvgPower = altitudeReference == .seaLevel ? m.seaLevel.avgPower : m.home.avgPower
-        let showAltitudeAvg: Bool = {
-            guard let actual = m.standard.avgPower, let adj = adjAvgPower else { return false }
-            return abs(adj - actual) >= 1.0
+        let powerBucket: PowerMetrics = {
+            switch altitudeReference {
+            case .current: return m.standard
+            case .home: return m.home
+            case .seaLevel: return m.seaLevel
+            }
+        }()
+        let showActualTag: Bool = {
+            guard altitudeReference != .current,
+                  let actual = m.standard.avgPower,
+                  let displayed = powerBucket.avgPower else { return false }
+            return abs(displayed - actual) >= 1.0
         }()
         
         VStack(alignment: .leading, spacing: 6) {
@@ -205,14 +260,15 @@ struct LapSummaryColumn: View {
             VStack(alignment: .leading, spacing: 2) {
                 // Power row
                 HStack(spacing: 4) {
-                    Image(systemName: "bolt.fill").foregroundColor(.powerAccent)
-                    Text(m.standard.avgPower.map { "\(Int(round($0)))W" } ?? "--").bold()
-                    if showAltitudeAvg, let adj = adjAvgPower {
-                        Text("\(altitudeReference.shortLabel) \(Int(round(adj)))W")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(.teal)
+                    Image(systemName: "bolt.fill")
+                        .foregroundColor(altitudeReference == .current ? .powerAccent : .teal)
+                    Text(powerBucket.avgPower.map { "\(Int(round($0)))W" } ?? "--").bold()
+                    if showActualTag, let actual = m.standard.avgPower {
+                        Text("ACT \(Int(round(actual)))W")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.secondary)
                     }
-                    if let np = m.standard.normalizedPower {
+                    if let np = powerBucket.normalizedPower {
                         Text("NP \(Int(round(np)))")
                             .font(.caption2)
                             .foregroundColor(.orange)

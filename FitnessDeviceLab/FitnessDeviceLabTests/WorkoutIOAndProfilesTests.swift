@@ -349,9 +349,12 @@ struct WorkoutIOAndProfilesTests {
         repo.add(custom)
         #expect(repo.profiles.count == 3)
         
-        // Update existing profile
+        // Update existing profile (including mid-ride pinned/ride/lap metric edits)
         var edited = custom
         edited.name = "TT Aero Pro"
+        edited.pinnedMetrics = [.power3s, .currentHR, .speed, .powerBalance]
+        edited.rideAnalyticsFields = [.avgPower, .normalizedPower, .rideAvgPowerDelta]
+        edited.lapAnalyticsFields = [.lapAvgPower, .lapAvgSpeed, .lapAvgPowerDelta]
         edited.graphs = [.workout, .dfaAlpha1]
         repo.update(edited)
         
@@ -359,6 +362,9 @@ struct WorkoutIOAndProfilesTests {
         let duplicated = repo.duplicate(edited)
         #expect(duplicated.name == "TT Aero Pro (Copy)")
         #expect(duplicated.id != edited.id)
+        #expect(duplicated.pinnedMetrics == edited.pinnedMetrics)
+        #expect(duplicated.rideAnalyticsFields == edited.rideAnalyticsFields)
+        #expect(duplicated.lapAnalyticsFields == edited.lapAnalyticsFields)
         #expect(repo.profiles.count == 4)
         
         // Reload from disk and confirm all changes persisted
@@ -366,6 +372,9 @@ struct WorkoutIOAndProfilesTests {
         #expect(reloaded.profiles.count == 4)
         let persistedEdited = reloaded.profiles.first(where: { $0.id == custom.id })
         #expect(persistedEdited?.name == "TT Aero Pro")
+        #expect(persistedEdited?.pinnedMetrics == [.power3s, .currentHR, .speed, .powerBalance])
+        #expect(persistedEdited?.rideAnalyticsFields == [.avgPower, .normalizedPower, .rideAvgPowerDelta])
+        #expect(persistedEdited?.lapAnalyticsFields == [.lapAvgPower, .lapAvgSpeed, .lapAvgPowerDelta])
         #expect(persistedEdited?.graphs == [.workout, .dfaAlpha1])
         
         // Delete down to 1 profile, then verify last profile cannot be deleted
