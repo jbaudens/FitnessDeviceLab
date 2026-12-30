@@ -11,6 +11,7 @@ struct DevicesTabView: View {
 
 struct DevicesListContent: View {
     @Bindable var viewModel: DevicesViewModel
+    @State private var showingDiagnostics = false
     
     var body: some View {
         List {
@@ -41,6 +42,19 @@ struct DevicesListContent: View {
         .adaptiveListStyle()
         .navigationTitle("Devices")
         .background(Color.systemGroupedBackground)
+        .toolbar {
+            ToolbarItem(placement: .adaptiveTrailing) {
+                Button {
+                    showingDiagnostics = true
+                } label: {
+                    Label("BLE Logs", systemImage: "doc.text.magnifyingglass")
+                }
+                .accessibilityIdentifier("devices_ble_logs_button")
+            }
+        }
+        .sheet(isPresented: $showingDiagnostics) {
+            BLEDiagnosticsView()
+        }
     }
     
     private var headerSection: some View {

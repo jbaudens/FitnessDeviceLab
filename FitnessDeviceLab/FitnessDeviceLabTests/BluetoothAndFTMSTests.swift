@@ -590,4 +590,74 @@ struct BluetoothAndFTMSTests {
         }
         #expect((sim.cyclingPower ?? 0) > 180)
     }
+    
+    // MARK: - BLE Diagnostics Logger
+    
+    @Test func testBLEDiagnosticsLoggerPersistsHexTrafficBoundsMemoryAndRotatesOldFiles() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BLEDiagnosticsTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        
+        // Seed 5 older session logs to verify rolling file retention (maxFiles = 3 -> keeps 2 oldest-surviving + 1 active)
+        let baseDate = Date(timeIntervalSinceNow: -3600)
+        for i in 1...5 {
+            let oldURL = dir.appendingPathComponent("ble-2026-01-0\(i)_10-00-00-abcd.log")
+            try "old log \(i)\n".write(to: oldURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.creationDate: baseDate.addingTimeInterval(Double(i * 60)),
+                 .modificationDate: baseDate.addingTimeInterval(Double(i * 60))],
+                ofItemAtPath: oldURL.path
+            )
+        }
+        
+        let logger = BLEDiagnosticsLogger.createForTesting(
+            directory: dir,
+            maxInMemoryEntries: 5,
+            maxFiles: 3,
+            maxTotalBytes: 50 * 1024 * 1024
+        )
+        
+        let vectorID = UUID()
+        logger.log(.connection, device: "Vector 3", deviceID: vectorID, message: "didConnect state=connected")
+        logger.log(
+            .rx,
+            device: "Vector 3",
+            deviceID: vectorID,
+            message: "char=2A63 pwr=210W bal=50.0%L",
+            rawData: Data([0x25, 0x00, 0xD2, 0x00])
+        )
+        for i in 0..<8 {
+            logger.log(.rx, device: "Vector 3", deviceID: vectorID, message: "sample=\(i)")
+        }
+        
+        // In-memory ring buffer stays bounded while total count tracks all logged events
+        #expect(logger.totalLoggedCount == 10)
+        #expect(logger.recentEntries.count == 5)
+        
+        // Wait briefly for detached append tasks, then flush synchronously and inspect disk contents
+        try await Task.sleep(for: .milliseconds(100))
+        let activeURL = await logger.flushNow()
+        let content = await logger.readLogText(url: activeURL)
+        #expect(content.contains("# FitnessDeviceLab BLE Diagnostics Log"))
+        #expect(content.contains("[CONN] Vector 3"))
+        #expect(content.contains("hex=25 00 d2 00"))
+        #expect(content.contains("sample=7"))
+        
+        // Rolling retention enforces maxFiles = 3 (active session + 2 newest previous files)
+        let files = await logger.listLogFiles()
+        #expect(files.count == 3)
+        #expect(files.first?.isCurrentSession == true)
+        
+        // Deleting older logs preserves the active session file
+        await logger.deleteOlderLogs()
+        let remaining = await logger.listLogFiles()
+        #expect(remaining.count == 1)
+        #expect(remaining[0].isCurrentSession == true)
+        
+        // Formatting helpers
+        #expect(BLEDiagnosticsLogger.hexString(from: Data([0x0A, 0xFF, 0x00])) == "0a ff 00")
+        #expect(BLEDiagnosticsLogger.describeProperties([.read, .notify, .write]) == "read,write,notify")
+        #expect(BLEDiagnosticsLogger.describeState(.poweredOn) == "poweredOn")
+    }
 }

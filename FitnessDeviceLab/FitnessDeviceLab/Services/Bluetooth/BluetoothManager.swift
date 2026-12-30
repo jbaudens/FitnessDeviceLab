@@ -157,7 +157,19 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     /// so they appear in the device list even if they are not currently broadcasting advertisements.
     private func recoverSystemConnectedPeripherals(from central: CBCentralManager) {
         let systemConnected = central.retrieveConnectedPeripherals(withServices: serviceUUIDs)
+        BLEDiagnosticsLogger.shared.log(
+            .central,
+            device: "Central",
+            message: "retrieveConnectedPeripherals count=\(systemConnected.count)"
+        )
         for peripheral in systemConnected {
+            let devName = peripheral.name ?? "Unknown Device"
+            BLEDiagnosticsLogger.shared.log(
+                .discovery,
+                device: devName,
+                deviceID: peripheral.identifier,
+                message: "systemConnected state=\(BLEDiagnosticsLogger.describePeripheralState(peripheral.state))"
+            )
             if let existing = peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
                 existing.peripheral.delegate = existing
                 existing.lastSeen = Date()
@@ -183,10 +195,18 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
             guard !Task.isCancelled, let self, self.pendingConnectionIDs.contains(id) else { return }
             self.connectionTimeoutTasks.removeValue(forKey: id)
             self.pendingConnectionIDs.remove(id)
+            var stateDesc = "unknown"
             if let disc = self.peripherals.first(where: { $0.id == id }) as? DiscoveredPeripheral {
+                stateDesc = BLEDiagnosticsLogger.describePeripheralState(disc.peripheral.state)
                 disc.expectedDisconnect = true
                 self.centralManager?.cancelPeripheralConnection(disc.peripheral)
             }
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "connectionTimeout after=\(timeout) peripheralState=\(stateDesc)"
+            )
             self.onError?(.connectionFailed(name))
             self.onUpdate?()
         }
@@ -211,9 +231,20 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
             pruneUnconnectedPeripherals()
             recoverSystemConnectedPeripherals(from: centralManager)
             isScanning = true
+            let serviceList = serviceUUIDs.map(\.uuidString).joined(separator: ",")
+            BLEDiagnosticsLogger.shared.log(
+                .central,
+                device: "Central",
+                message: "startScanning services=[\(serviceList)]"
+            )
             centralManager.scanForPeripherals(withServices: serviceUUIDs, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
             onUpdate?()
         } else {
+            BLEDiagnosticsLogger.shared.log(
+                .central,
+                device: "Central",
+                message: "startScanning deferred state=\(BLEDiagnosticsLogger.describeState(centralManager.state))"
+            )
             pendingScan = true
         }
     }
@@ -222,20 +253,34 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
         centralManager?.stopScan()
         isScanning = false
         pendingScan = false
+        BLEDiagnosticsLogger.shared.log(.central, device: "Central", message: "stopScanning")
         onUpdate?()
     }
     
     func connect(peripheral: any SensorPeripheral) {
         guard let disc = peripheral as? DiscoveredPeripheral else { return }
         guard let centralManager, centralManager.state == .poweredOn else {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: disc.name,
+                deviceID: disc.id,
+                message: "connect rejected centralState=\(centralManager.map { BLEDiagnosticsLogger.describeState($0.state) } ?? "nil")"
+            )
             onError?(.poweredOff)
             onUpdate?()
             return
         }
         
         disc.peripheral.delegate = disc
+        let cbState = BLEDiagnosticsLogger.describePeripheralState(disc.peripheral.state)
         
         if disc.peripheral.state == .connected {
+            BLEDiagnosticsLogger.shared.log(
+                .connection,
+                device: disc.name,
+                deviceID: disc.id,
+                message: "connect fastPath alreadyConnected -> discoverServices"
+            )
             cancelConnectionTimeout(for: disc.id)
             pendingConnectionIDs.remove(disc.id)
             disc.isConnected = true
@@ -245,6 +290,12 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
             return
         }
         
+        BLEDiagnosticsLogger.shared.log(
+            .connection,
+            device: disc.name,
+            deviceID: disc.id,
+            message: "connect requested peripheralState=\(cbState)"
+        )
         disc.expectedDisconnect = false
         pendingConnectionIDs.insert(disc.id)
         centralManager.connect(disc.peripheral, options: nil)
@@ -254,6 +305,12 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     
     func disconnect(peripheral: any SensorPeripheral) {
         if let disc = peripheral as? DiscoveredPeripheral {
+            BLEDiagnosticsLogger.shared.log(
+                .connection,
+                device: disc.name,
+                deviceID: disc.id,
+                message: "disconnect requested peripheralState=\(BLEDiagnosticsLogger.describePeripheralState(disc.peripheral.state))"
+            )
             disc.expectedDisconnect = true
             cancelConnectionTimeout(for: disc.id)
             pendingConnectionIDs.remove(disc.id)
@@ -266,6 +323,11 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         self.state = central.state
+        BLEDiagnosticsLogger.shared.log(
+            .central,
+            device: "Central",
+            message: "didUpdateState state=\(BLEDiagnosticsLogger.describeState(central.state))"
+        )
         if state == .poweredOn && pendingScan {
             startScanning()
             pendingScan = false
@@ -281,14 +343,26 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String : Any], rssi RSSI: NSNumber) {
         var discoveredCapabilities: Set<DeviceCapability> = []
-        if let serviceUUIDs = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] {
-            for uuid in serviceUUIDs {
-                if uuid == CBUUID(string: "180D") { discoveredCapabilities.insert(.heartRate) }
-                if uuid == CBUUID(string: "1818") { discoveredCapabilities.insert(.cyclingPower) }
-                if uuid == CBUUID(string: "1826") { discoveredCapabilities.insert(.fitnessMachine) }
-                if uuid == CBUUID(string: "1816") { discoveredCapabilities.insert(.cadence) }
-            }
+        let advServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
+        for uuid in advServices {
+            if uuid == CBUUID(string: "180D") { discoveredCapabilities.insert(.heartRate) }
+            if uuid == CBUUID(string: "1818") { discoveredCapabilities.insert(.cyclingPower) }
+            if uuid == CBUUID(string: "1826") { discoveredCapabilities.insert(.fitnessMachine) }
+            if uuid == CBUUID(string: "1816") { discoveredCapabilities.insert(.cadence) }
         }
+        
+        let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue
+        let mfrData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        let displayName = peripheral.name ?? localName ?? "Unknown Device"
+        let serviceStr = advServices.map(\.uuidString).joined(separator: ",")
+        BLEDiagnosticsLogger.shared.log(
+            .discovery,
+            device: displayName,
+            deviceID: peripheral.identifier,
+            message: "didDiscover rssi=\(RSSI) services=[\(serviceStr)] connectable=\(connectable.map(String.init) ?? "nil") localName=\(localName ?? "nil")",
+            rawData: mfrData
+        )
         
         if let existing = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             existing.peripheral.delegate = existing
@@ -296,10 +370,15 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
             existing.lastSeen = Date()
             if let name = peripheral.name, !name.isEmpty, existing.name == "Unknown Device" {
                 existing.name = name
+            } else if let localName, !localName.isEmpty, existing.name == "Unknown Device" {
+                existing.name = localName
             }
             existing.capabilities.formUnion(discoveredCapabilities)
         } else {
             let discovered = DiscoveredPeripheral(peripheral: peripheral, rssi: RSSI)
+            if discovered.name == "Unknown Device", let localName, !localName.isEmpty {
+                discovered.name = localName
+            }
             discovered.capabilities = discoveredCapabilities
             discovered.lastSeen = Date()
             self.peripherals.append(discovered)
@@ -310,6 +389,12 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         cancelConnectionTimeout(for: peripheral.identifier)
         pendingConnectionIDs.remove(peripheral.identifier)
+        BLEDiagnosticsLogger.shared.log(
+            .connection,
+            device: peripheral.name ?? "Unknown Device",
+            deviceID: peripheral.identifier,
+            message: "didConnect state=\(BLEDiagnosticsLogger.describePeripheralState(peripheral.state))"
+        )
         if let discovered = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             discovered.isConnected = true
             discovered.expectedDisconnect = false
@@ -322,6 +407,13 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
         cancelConnectionTimeout(for: peripheral.identifier)
         pendingConnectionIDs.remove(peripheral.identifier)
         let name = peripheral.name ?? "Unknown Device"
+        let errDesc = error.map { BLEDiagnosticsLogger.describeError($0) } ?? "none"
+        BLEDiagnosticsLogger.shared.log(
+            .error,
+            device: name,
+            deviceID: peripheral.identifier,
+            message: "didFailToConnect error=\(errDesc)"
+        )
         onError?(.connectionFailed(name))
         onUpdate?()
     }
@@ -329,22 +421,43 @@ internal class RealBluetoothDriver: NSObject, BluetoothDriver, CBCentralManagerD
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         cancelConnectionTimeout(for: peripheral.identifier)
         pendingConnectionIDs.remove(peripheral.identifier)
+        let name = peripheral.name ?? "Unknown Device"
+        let errDesc = error.map { BLEDiagnosticsLogger.describeError($0) } ?? "none"
         if let discovered = self.peripherals.first(where: { $0.id == peripheral.identifier }) as? DiscoveredPeripheral {
             let wasConnected = discovered.isConnected
             let wasExpected = discovered.expectedDisconnect
+            
+            BLEDiagnosticsLogger.shared.log(
+                wasExpected ? .connection : .error,
+                device: discovered.name,
+                deviceID: peripheral.identifier,
+                message: "didDisconnect wasConnected=\(wasConnected) expected=\(wasExpected) error=\(errDesc)"
+            )
             
             discovered.isConnected = false
             discovered.expectedDisconnect = false // Reset for future connections
             discovered.resetOnDisconnect()
             
             if wasConnected && !wasExpected {
-                let name = peripheral.name ?? "Unknown Device"
                 onError?(.unexpectedDisconnect(name))
                 AudioServicesPlaySystemSound(1006)
                 // Attempt auto-reconnect only if it was unexpected
+                BLEDiagnosticsLogger.shared.log(
+                    .connection,
+                    device: discovered.name,
+                    deviceID: peripheral.identifier,
+                    message: "autoReconnect initiated"
+                )
                 pendingConnectionIDs.insert(peripheral.identifier)
                 central.connect(peripheral, options: nil)
             }
+        } else {
+            BLEDiagnosticsLogger.shared.log(
+                .connection,
+                device: name,
+                deviceID: peripheral.identifier,
+                message: "didDisconnect untrackedPeripheral error=\(errDesc)"
+            )
         }
         onUpdate?()
     }

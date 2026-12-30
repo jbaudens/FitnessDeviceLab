@@ -3,6 +3,7 @@ import CoreBluetooth
 
 @main
 struct FitnessDeviceLabApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var settingsManager: SettingsManager
     @State private var workoutManager: WorkoutSessionManager
     @State private var bluetoothManager: BluetoothManager
@@ -165,6 +166,13 @@ struct FitnessDeviceLabApp: App {
                 profileRepository: profileRepository
             )
             .environment(errorManager)
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .inactive || newPhase == .background {
+                    Task {
+                        await BLEDiagnosticsLogger.shared.flushNow()
+                    }
+                }
+            }
         }
     }
 }
