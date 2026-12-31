@@ -58,6 +58,65 @@ struct LogicTests {
         #expect(p3 > p2)
     }
     
+    @MainActor
+    @Test func testSpeedInertiaConvergesCoastsAndResetsCleanly() {
+        let totalWeight = 87.0 + Constants.Physics.defaultBikeWeight
+        let steady200 = PhysicsUtilities.estimateSpeed(power: 200, totalWeight: totalWeight)
+        
+        // 1. Launching from 0 W -> 200 W accelerates smoothly rather than teleporting to steady-state in 1s
+        let after1s = PhysicsUtilities.stepSpeed(currentSpeed: 0, power: 200, totalWeight: totalWeight, dt: 1.0)
+        #expect(after1s > 0.5)
+        #expect(after1s < steady200 * 0.5)
+        
+        // 2. Holding 200 W converges closely to steady-state estimateSpeed (~33.6 km/h)
+        var v = 0.0
+        for _ in 0..<180 {
+            v = PhysicsUtilities.stepSpeed(currentSpeed: v, power: 200, totalWeight: totalWeight, dt: 1.0)
+        }
+        #expect(abs(v - steady200) < 0.05)
+        
+        // 3. Brief coasting (0 W for 2s) decays gradually instead of dropping immediately to 0
+        let coast1s = PhysicsUtilities.stepSpeed(currentSpeed: steady200, power: 0, totalWeight: totalWeight, dt: 1.0)
+        let coast2s = PhysicsUtilities.stepSpeed(currentSpeed: coast1s, power: 0, totalWeight: totalWeight, dt: 1.0)
+        #expect(coast1s < steady200)
+        #expect(coast2s < coast1s)
+        #expect(coast2s > steady200 * 0.85)
+        
+        // 4. Extended coasting comes cleanly to 0.0 m/s
+        var coastV = steady200
+        for _ in 0..<180 {
+            coastV = PhysicsUtilities.stepSpeed(currentSpeed: coastV, power: 0, totalWeight: totalWeight, dt: 1.0)
+        }
+        #expect(coastV == 0.0)
+        
+        // 5. SessionRecorder preserves inertia across pulses and zeroes on resetSpeed()
+        let settings = MockSettingsProvider()
+        settings.userWeight = 87.0
+        let recorder = SessionRecorder(settings: settings)
+        let trainer = MockTrainer()
+        trainer.cyclingPower = 200
+        recorder.powerSource = PowerSensor(peripheral: trainer)
+        recorder.isRecording = true
+        
+        let t0 = Date()
+        for i in 0..<20 {
+            recorder.pulse(time: t0.addingTimeInterval(Double(i)), altitude: 0, rrIntervals: [], lapStartTime: t0)
+        }
+        let speedBeforeCoast = recorder.engine.currentSpeed ?? 0
+        #expect(speedBeforeCoast > 5.0)
+        
+        // Drop power to 0 W for 1s: momentum carries speed forward rather than snapping to 0
+        trainer.cyclingPower = 0
+        recorder.pulse(time: t0.addingTimeInterval(20), altitude: 0, rrIntervals: [], lapStartTime: t0)
+        let speedDuringCoast = recorder.engine.currentSpeed ?? 0
+        #expect(speedDuringCoast > 4.0)
+        #expect(speedDuringCoast < speedBeforeCoast)
+        
+        // Pausing resets speed cleanly to zero
+        recorder.resetSpeed()
+        #expect(recorder.engine.currentSpeed == 0.0)
+    }
+    
     @Test func testHRVWindowing() async throws {
         let now = Date()
         var beats: [Beat] = []
