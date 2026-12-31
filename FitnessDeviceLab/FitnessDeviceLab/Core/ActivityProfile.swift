@@ -27,6 +27,9 @@ public struct ActivityProfile: Identifiable, Codable, Hashable, Sendable {
     public var name: String
     public var iconName: String
     public var colorName: String
+    public var pinnedMetrics: [DataFieldType]
+    public var rideAnalyticsFields: [DataFieldType]
+    public var lapAnalyticsFields: [DataFieldType]
     public var pages: [DataPage]
     public var graphs: [GraphType]
     
@@ -55,13 +58,70 @@ public struct ActivityProfile: Identifiable, Codable, Hashable, Sendable {
         0x81, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x02
     ))
     
-    public init(id: UUID = UUID(), name: String, iconName: String, colorName: String, pages: [DataPage], graphs: [GraphType]) {
+    /// Default permanently visible live metrics bar (HR, 3s Power, Current Speed, Cadence).
+    public static let defaultPinnedMetrics: [DataFieldType] = [
+        .power3s, .currentHR, .speed, .cadence
+    ]
+    
+    /// Default session-wide ride analytics and averages (power fields automatically adapt to Current / Home / Sea Level;
+    /// derived A−B deltas auto-hide on single-set rides).
+    public static let defaultRideAnalyticsFields: [DataFieldType] = [
+        .avgPower, .normalizedPower, .intensityFactor, .tss,
+        .avgHR, .maxHR, .avgSpeed, .distance, .wattsPerKg,
+        .avgCadence, .powerBalance, .localFTP,
+        .rideAvgPowerDelta, .rideNPDelta, .rideAvgHRDelta, .rideAvgCadenceDelta
+    ]
+    
+    /// Default current-lap analytics and averages (power fields automatically adapt to Current / Home / Sea Level;
+    /// derived A−B deltas auto-hide on single-set rides).
+    public static let defaultLapAnalyticsFields: [DataFieldType] = [
+        .lapAvgPower, .lapNP, .lapIF, .lapTSS,
+        .lapAvgHR, .lapMaxHR, .lapAvgCadence, .lapAvgSpeed, .lapDistance, .lapTime,
+        .lapAvgPowerDelta, .lapNPDelta, .lapAvgHRDelta, .lapAvgCadenceDelta
+    ]
+    
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        iconName: String,
+        colorName: String,
+        pinnedMetrics: [DataFieldType] = ActivityProfile.defaultPinnedMetrics,
+        rideAnalyticsFields: [DataFieldType] = ActivityProfile.defaultRideAnalyticsFields,
+        lapAnalyticsFields: [DataFieldType] = ActivityProfile.defaultLapAnalyticsFields,
+        pages: [DataPage] = [],
+        graphs: [GraphType]
+    ) {
         self.id = id
         self.name = name
         self.iconName = iconName
         self.colorName = colorName
+        self.pinnedMetrics = pinnedMetrics
+        self.rideAnalyticsFields = rideAnalyticsFields
+        self.lapAnalyticsFields = lapAnalyticsFields
         self.pages = pages
         self.graphs = graphs
+    }
+    
+    enum CodingKeys: String, CodingKey {
+        case id, name, iconName, colorName
+        case pinnedMetrics, rideAnalyticsFields, lapAnalyticsFields
+        case pages, graphs
+    }
+    
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try container.decode(String.self, forKey: .name)
+        self.iconName = try container.decode(String.self, forKey: .iconName)
+        self.colorName = try container.decode(String.self, forKey: .colorName)
+        self.pages = try container.decodeIfPresent([DataPage].self, forKey: .pages) ?? []
+        self.graphs = try container.decodeIfPresent([GraphType].self, forKey: .graphs) ?? [.workout]
+        self.pinnedMetrics = try container.decodeIfPresent([DataFieldType].self, forKey: .pinnedMetrics)
+            ?? ActivityProfile.defaultPinnedMetrics
+        self.rideAnalyticsFields = try container.decodeIfPresent([DataFieldType].self, forKey: .rideAnalyticsFields)
+            ?? ActivityProfile.defaultRideAnalyticsFields
+        self.lapAnalyticsFields = try container.decodeIfPresent([DataFieldType].self, forKey: .lapAnalyticsFields)
+            ?? ActivityProfile.defaultLapAnalyticsFields
     }
     
     public static func color(for name: String) -> Color {
@@ -86,6 +146,9 @@ public struct ActivityProfile: Identifiable, Codable, Hashable, Sendable {
         name: "Cycling",
         iconName: "bicycle",
         colorName: "blue",
+        pinnedMetrics: defaultPinnedMetrics,
+        rideAnalyticsFields: defaultRideAnalyticsFields,
+        lapAnalyticsFields: defaultLapAnalyticsFields,
         pages: [
             // Page 1: Pacing & Altitude — live actual + altitude-adjusted power, interval pacing, and session load
             DataPage(title: "Pacing & Altitude", fields: [
@@ -109,6 +172,18 @@ public struct ActivityProfile: Identifiable, Codable, Hashable, Sendable {
         name: "DFA Analysis",
         iconName: "waveform.path.ecg",
         colorName: "purple",
+        pinnedMetrics: [.dfaAlpha1, .power3s, .currentHR, .speed],
+        rideAnalyticsFields: [
+            .avgPower, .normalizedPower, .intensityFactor, .tss,
+            .avgHR, .maxHR, .rmssd, .sdnn, .avnn, .pnn50,
+            .avgSpeed, .distance, .localFTP,
+            .rideAvgPowerDelta, .rideAvgHRDelta
+        ],
+        lapAnalyticsFields: [
+            .lapAvgPower, .lapNP, .lapAvgHR, .lapMaxHR,
+            .lapAvgCadence, .lapAvgSpeed, .lapDistance, .lapTime,
+            .lapAvgPowerDelta, .lapAvgHRDelta
+        ],
         pages: [
             DataPage(title: "DFA & Pacing", fields: [
                 .dfaAlpha1, .currentHR, .power3s, .slPower3s,

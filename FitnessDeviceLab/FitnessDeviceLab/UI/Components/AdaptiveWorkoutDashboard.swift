@@ -1,32 +1,72 @@
 import SwiftUI
 
+/// Active analytics view below the graph on the workout dashboard.
+enum DashboardAnalyticsTab: String, CaseIterable, Identifiable {
+    case ride = "Ride Analytics"
+    case lap = "Lap Analytics"
+    case lapsHistory = "Laps"
+    
+    var id: String { rawValue }
+}
+
 struct AdaptiveWorkoutDashboard: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var viewModel: WorkoutPlayerViewModel
     let settings: any SettingsProvider
+    var profileRepository: ActivityProfileRepository = .shared
     
-    @State private var selectedPageIndex: Int = 0
-    @State private var altitudeReference: AltitudePowerReference = .seaLevel
+    @State private var selectedSet: ActiveSensorSet = .setA
+    @State private var selectedAnalyticsTab: DashboardAnalyticsTab = .ride
+    @State private var altitudeReference: AltitudePowerReference = .current
+    
+    @State private var isEditingPinned: Bool = false
+    @State private var isEditingAnalytics: Bool = false
+    @State private var showingPinnedPopover: Bool = false
+    @State private var showingAnalyticsPopover: Bool = false
+    @State private var compactPickerZone: DashboardMetricZone? = nil
     
     private var hasA: Bool { viewModel.workoutManager.recorderA.hasAnySensor }
     private var hasB: Bool { viewModel.workoutManager.recorderB.hasAnySensor }
     private var isDual: Bool { hasA && hasB }
-    private var pages: [DataPage] { viewModel.workoutManager.activeProfile.pages }
+    private var hasAnySensor: Bool { hasA || hasB }
     
-    private var primaryRecorder: SessionRecorder {
-        hasA ? viewModel.workoutManager.recorderA : viewModel.workoutManager.recorderB
+    private var effectiveSelectedSet: ActiveSensorSet {
+        if isDual { return selectedSet }
+        return hasA ? .setA : .setB
+    }
+    
+    private var activeRecorder: SessionRecorder {
+        effectiveSelectedSet == .setA ? viewModel.workoutManager.recorderA : viewModel.workoutManager.recorderB
+    }
+    
+    private var activeProfile: ActivityProfile {
+        viewModel.workoutManager.activeProfile
+    }
+    
+    private var currentAnalyticsZone: DashboardMetricZone {
+        selectedAnalyticsTab == .lap ? .lapAnalytics : .rideAnalytics
     }
     
     var body: some View {
         GeometryReader { geo in
             let isWideLayout = geo.size.width > 800 && horizontalSizeClass != .compact
+            let chartHeight: CGFloat = isWideLayout
+                ? min(230, max(170, geo.size.height * 0.30))
+                : 145
             
-            Group {
+            VStack(spacing: 0) {
+                // 1. Permanently Pinned Live Metrics Bar (never scrolls away)
+                if hasAnySensor {
+                    pinnedBarView(isWide: isWideLayout)
+                    Divider()
+                }
+                
+                // 2. Main Workspace
                 if isWideLayout {
-                    // Wide / Landscape Lab Mode: Single unified graph + metrics on left, Laps pinned on right
+                    // iPad Pro 13" Landscape Priority: Graph + Ride/Lap Analytics on Left, Laps History on Right
                     HStack(spacing: 0) {
                         ScrollView {
-                            dashboardCoreContent(isWide: true, chartHeight: 210)
+                            mainAnalyticsWorkspace(isWide: true, chartHeight: chartHeight)
                                 .padding(.vertical, 12)
                         }
                         
@@ -37,369 +77,353 @@ struct AdaptiveWorkoutDashboard: View {
                             settings: viewModel.settings,
                             altitudeReference: altitudeReference
                         )
-                        .frame(width: 300)
-                        .background(Color.secondary.opacity(0.05))
+                        .frame(width: 320)
+                        .background(Color.secondary.opacity(0.04))
                     }
                 } else {
-                    // Compact / Portrait Mode: Unified section picker (Data Pages + Laps), zero nested paging conflicts
+                    // Compact / Portrait Mode: Ride | Lap | Laps History switcher
                     VStack(spacing: 0) {
                         compactSectionPicker
                             .padding(.horizontal, 12)
                             .padding(.top, 6)
                             .padding(.bottom, 4)
                         
-                        if selectedPageIndex < pages.count {
-                            ScrollView {
-                                dashboardCoreContent(isWide: false, chartHeight: 140)
-                                    .padding(.vertical, 6)
-                            }
-                        } else {
+                        if selectedAnalyticsTab == .lapsHistory {
                             LapsHistoryView(
                                 workoutManager: viewModel.workoutManager,
                                 settings: viewModel.settings,
                                 altitudeReference: altitudeReference
                             )
+                        } else {
+                            ScrollView {
+                                mainAnalyticsWorkspace(isWide: false, chartHeight: chartHeight)
+                                    .padding(.vertical, 6)
+                            }
                         }
                     }
                 }
             }
             .onChange(of: isWideLayout) { _, nowWide in
-                if nowWide && selectedPageIndex >= pages.count {
-                    selectedPageIndex = max(0, pages.count - 1)
+                if nowWide && selectedAnalyticsTab == .lapsHistory {
+                    selectedAnalyticsTab = .ride
                 }
             }
-            .onChange(of: pages.count) { _, newCount in
-                if selectedPageIndex >= newCount && newCount > 0 {
-                    selectedPageIndex = 0
+            .onChange(of: isDual) { _, nowDual in
+                if !nowDual {
+                    selectedSet = hasA ? .setA : .setB
                 }
+            }
+            .onChange(of: selectedAnalyticsTab) { _, _ in
+                isEditingAnalytics = false
+            }
+            .sheet(item: $compactPickerZone) { zone in
+                LiveMetricPickerView(
+                    zone: zone,
+                    isDual: isDual,
+                    fields: binding(for: zone)
+                ) { updated in
+                    persistFields(updated, for: zone)
+                }
+                .presentationDetents([.medium, .large])
             }
         }
     }
     
-    // MARK: - Core Unified Dashboard Content (Always 1 Graph!)
+    // MARK: - Permanently Pinned Live Telemetry Bar
+    
+    private func pinnedBarView(isWide: Bool) -> some View {
+        PinnedMetricsBar(
+            fields: activeProfile.pinnedMetrics,
+            activeRecorder: activeRecorder,
+            recorderA: viewModel.workoutManager.recorderA,
+            recorderB: viewModel.workoutManager.recorderB,
+            deviceNames: viewModel.deviceNames(recorder: activeRecorder),
+            isDual: isDual,
+            isWide: isWide,
+            altitudeReference: altitudeReference,
+            settings: settings,
+            selectedSet: Binding(
+                get: { effectiveSelectedSet },
+                set: { selectedSet = $0 }
+            ),
+            isEditing: $isEditingPinned,
+            onOpenPicker: {
+                if isWide {
+                    showingPinnedPopover = true
+                } else {
+                    compactPickerZone = .pinned
+                }
+            },
+            onRemove: { field in
+                removeField(field, from: .pinned)
+            },
+            onMoveLeft: { field in
+                moveField(field, in: .pinned, delta: -1)
+            },
+            onMoveRight: { field in
+                moveField(field, in: .pinned, delta: 1)
+            }
+        )
+        .popover(isPresented: $showingPinnedPopover, arrowEdge: .top) {
+            LiveMetricPickerView(
+                zone: .pinned,
+                isDual: isDual,
+                fields: binding(for: .pinned)
+            ) { updated in
+                persistFields(updated, for: .pinned)
+            }
+            .frame(minWidth: 380, idealWidth: 420, minHeight: 460, idealHeight: 540)
+        }
+    }
+    
+    // MARK: - Main Workspace (Graph + Altitude Context + Ride/Lap Analytics)
     
     @ViewBuilder
-    private func dashboardCoreContent(isWide: Bool, chartHeight: CGFloat) -> some View {
-        VStack(spacing: isWide ? 14 : 10) {
-            // 1. Live Sensor Header & Dual Delta Strip
-            if isDual {
-                dualSensorHeader
-                    .padding(.horizontal)
-                liveComparisonDeltaStrip
-            } else if hasA || hasB {
-                singleSensorHeroHeader
-                    .padding(.horizontal)
-            }
-            
-            // 2. ONE Unified Graph (Dual A/B Overlay when 2 sets active; Single Set graph when 1 set active)
-            if hasA || hasB {
+    private func mainAnalyticsWorkspace(isWide: Bool, chartHeight: CGFloat) -> some View {
+        VStack(spacing: isWide ? 12 : 10) {
+            // 1. Unified Live Graph
+            if hasAnySensor {
                 UnifiedDashboardGraphCard(
                     viewModel: viewModel,
                     settings: settings,
                     chartHeight: chartHeight
                 )
-                .padding(.horizontal)
+                .padding(.horizontal, isWide ? 16 : 12)
             }
             
-            // 3. Altitude Context & Reference Switcher (Sea Level vs Home)
-            if hasA || hasB {
+            // 2. Compact Altitude Context & Reference Switcher
+            if hasAnySensor {
                 AltitudeContextBar(
-                    engine: primaryRecorder.engine,
+                    engine: activeRecorder.engine,
                     settings: settings,
                     altitudeReference: $altitudeReference
                 )
-                .padding(.horizontal)
+                .padding(.horizontal, isWide ? 16 : 12)
             }
             
-            // 4. Page Selector in Wide Mode (Compact mode places it pinned at the top alongside Laps)
-            if isWide && pages.count > 1 {
-                HStack {
-                    Picker("Metrics Page", selection: $selectedPageIndex) {
-                        ForEach(0..<pages.count, id: \.self) { idx in
-                            Text(pageTitle(at: idx, compact: false)).tag(idx)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 340)
-                    Spacer()
-                }
-                .padding(.horizontal)
-            }
-            
-            // 5. Metrics Section: Side-by-Side Comparison Matrix (Dual) or Adaptive Tile Grid (Single)
-            if let page = activeDataPage {
-                let resolvedFields = page.fields.map { $0.resolved(for: altitudeReference) }
-                if isDual {
-                    DualSensorComparisonTable(
-                        fields: resolvedFields,
-                        recorderA: viewModel.workoutManager.recorderA,
-                        recorderB: viewModel.workoutManager.recorderB,
-                        labelA: viewModel.deviceNames(recorder: viewModel.workoutManager.recorderA),
-                        labelB: viewModel.deviceNames(recorder: viewModel.workoutManager.recorderB),
-                        settings: settings
-                    )
-                    .padding(.horizontal)
-                } else if hasA || hasB {
-                    DataFieldGrid(
-                        engine: primaryRecorder.engine,
-                        fields: resolvedFields,
-                        settings: settings
-                    )
-                    .padding(.horizontal)
-                }
+            // 3. Ride / Lap Analytics Switcher & Mid-Ride Customize Bar
+            if hasAnySensor {
+                analyticsSectionHeader(isWide: isWide)
+                    .padding(.horizontal, isWide ? 16 : 12)
+                
+                analyticsGridSection(isWide: isWide)
+                    .padding(.horizontal, isWide ? 16 : 12)
             }
         }
     }
     
-    // MARK: - Section Pickers & Headers
+    private func analyticsSectionHeader(isWide: Bool) -> some View {
+        HStack(spacing: 10) {
+            if isWide {
+                Picker("Analytics View", selection: $selectedAnalyticsTab) {
+                    Text("Ride Analytics").tag(DashboardAnalyticsTab.ride)
+                    Text("Lap Analytics (Lap \(max(1, viewModel.workoutManager.laps.count)))").tag(DashboardAnalyticsTab.lap)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 380)
+                .accessibilityIdentifier("dashboard_analytics_picker")
+            } else {
+                Text(currentAnalyticsZone.rawValue.uppercased())
+                    .font(.caption.weight(.black))
+                    .foregroundColor(.secondary)
+            }
+            
+            Spacer(minLength: 8)
+            
+            let currentFields = visibleAnalyticsFields(for: currentAnalyticsZone)
+            if !currentFields.isEmpty {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        isEditingAnalytics.toggle()
+                    }
+                    WorkoutFeedback.adjustment()
+                } label: {
+                    Text(isEditingAnalytics ? "Done" : "Edit")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(isEditingAnalytics ? .white : .secondary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .background(isEditingAnalytics ? Color.accentColor : Color.secondary.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("analytics_metrics_edit_button")
+            }
+            
+            Button {
+                isEditingAnalytics = false
+                if isWide {
+                    showingAnalyticsPopover = true
+                } else {
+                    compactPickerZone = currentAnalyticsZone
+                }
+            } label: {
+                Label("Metrics", systemImage: "plus")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.accentColor)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 32)
+                    .background(Color.accentColor.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add or remove \(currentAnalyticsZone.shortTitle.lowercased())")
+            .accessibilityIdentifier("analytics_metrics_customize_button")
+            .popover(isPresented: $showingAnalyticsPopover, arrowEdge: .top) {
+                LiveMetricPickerView(
+                    zone: currentAnalyticsZone,
+                    isDual: isDual,
+                    fields: binding(for: currentAnalyticsZone)
+                ) { updated in
+                    persistFields(updated, for: currentAnalyticsZone)
+                }
+                .frame(minWidth: 380, idealWidth: 420, minHeight: 460, idealHeight: 540)
+            }
+        }
+    }
     
-    private var activeDataPage: DataPage? {
-        guard !pages.isEmpty else { return nil }
-        let safeIndex = min(max(0, selectedPageIndex), pages.count - 1)
-        return pages[safeIndex]
+    @ViewBuilder
+    private func analyticsGridSection(isWide: Bool) -> some View {
+        let zone = currentAnalyticsZone
+        let visibleFields = visibleAnalyticsFields(for: zone)
+        
+        if visibleFields.isEmpty {
+            Button {
+                if isWide {
+                    showingAnalyticsPopover = true
+                } else {
+                    compactPickerZone = zone
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus.circle.fill")
+                    Text("Add \(zone.shortTitle)")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundColor(.accentColor)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+                .background(Color.accentColor.opacity(0.08))
+                .cornerRadius(12)
+            }
+            .buttonStyle(.plain)
+        } else {
+            DataFieldGrid(
+                engine: activeRecorder.engine,
+                fields: visibleFields,
+                settings: settings,
+                recorderA: viewModel.workoutManager.recorderA,
+                recorderB: viewModel.workoutManager.recorderB,
+                altitudeReference: altitudeReference,
+                isWide: isWide,
+                isEditing: isEditingAnalytics,
+                onRemove: { resolved in
+                    let raw = rawFieldMatching(resolved, in: zone)
+                    removeField(raw, from: zone)
+                },
+                onMoveLeft: { resolved in
+                    let raw = rawFieldMatching(resolved, in: zone)
+                    moveField(raw, in: zone, delta: -1)
+                },
+                onMoveRight: { resolved in
+                    let raw = rawFieldMatching(resolved, in: zone)
+                    moveField(raw, in: zone, delta: 1)
+                },
+                onPinToBar: { resolved in
+                    let raw = rawFieldMatching(resolved, in: zone)
+                    pinFieldToBar(raw)
+                }
+            )
+            .accessibilityIdentifier(zone == .rideAnalytics ? "ride_analytics_grid" : "lap_analytics_grid")
+        }
     }
     
     private var compactSectionPicker: some View {
-        Picker("Dashboard View", selection: $selectedPageIndex) {
-            ForEach(0..<pages.count, id: \.self) { idx in
-                Text(pageTitle(at: idx, compact: true)).tag(idx)
-            }
-            Text("Laps (\(viewModel.workoutManager.laps.count))").tag(pages.count)
+        Picker("Dashboard View", selection: $selectedAnalyticsTab) {
+            Text("Ride").tag(DashboardAnalyticsTab.ride)
+            Text("Lap").tag(DashboardAnalyticsTab.lap)
+            Text("Laps (\(viewModel.workoutManager.laps.count))").tag(DashboardAnalyticsTab.lapsHistory)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .accessibilityIdentifier("dashboard_section_picker")
     }
     
-    private func pageTitle(at index: Int, compact: Bool) -> String {
-        guard index < pages.count else { return "Metrics" }
-        let raw = pages[index].title
-        if !raw.isEmpty {
-            if compact {
-                // Keep segmented labels crisp on narrow iPhones
-                if raw == "Pacing & Altitude" { return "Pacing" }
-                if raw == "Deep Analysis" { return "Analysis" }
-                if raw == "DFA & Pacing" { return "DFA" }
-                if raw == "HRV & Altitude" { return "HRV" }
-            }
-            return raw
-        }
-        return "Page \(index + 1)"
-    }
+    // MARK: - Field Resolution & Live Profile Persistence
     
-    private var singleSensorHeroHeader: some View {
-        let title = hasA ? "SET A" : "SET B"
-        let color: Color = hasA ? .blue : .purple
-        let recorder = primaryRecorder
-        let deviceNames = viewModel.deviceNames(recorder: recorder)
-        let actual3s = recorder.engine.liveStandard.power3s ?? recorder.engine.liveStandard.instant ?? recorder.powerSource?.cyclingPower
-        let adj3s = altitudeReference == .seaLevel
-            ? (recorder.engine.liveSeaLevel.power3s ?? recorder.engine.liveSeaLevel.instant)
-            : (recorder.engine.liveHome.power3s ?? recorder.engine.liveHome.instant)
-        let adjSubtitle = AltitudeContextSummary.adjustedPowerSubtitle(
-            adjustedPower: adj3s,
-            currentAltitude: recorder.engine.currentAltitude,
-            ftpAltitude: settings.ftpAltitude,
-            reference: altitudeReference
-        )
-        let reservePowerSubtitle = recorder.powerSource != nil
-        
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Image(systemName: hasA ? "1.circle.fill" : "2.circle.fill")
-                        .font(.caption.weight(.black))
-                        .foregroundColor(color)
-                    Text(title)
-                        .font(.caption.weight(.black))
-                        .foregroundColor(color)
-                }
-                Text(deviceNames)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            
-            Spacer(minLength: 8)
-            
-            HStack(spacing: 16) {
-                if recorder.powerSource != nil {
-                    QuickMetricView(
-                        label: "3s PWR",
-                        value: actual3s.map(String.init) ?? "--",
-                        unit: "W",
-                        color: .powerAccent,
-                        subtitle: adjSubtitle,
-                        subtitleColor: .teal,
-                        reserveSubtitleSpace: reservePowerSubtitle
-                    )
-                }
-                if recorder.hrSource != nil {
-                    QuickMetricView(
-                        label: "HR",
-                        value: (recorder.engine.currentHR ?? recorder.hrSource?.heartRate).map(String.init) ?? "--",
-                        unit: "BPM",
-                        color: .red,
-                        reserveSubtitleSpace: reservePowerSubtitle
-                    )
-                }
-                if recorder.cadenceSource != nil {
-                    QuickMetricView(
-                        label: "CAD",
-                        value: (recorder.engine.currentCadence ?? recorder.cadenceSource?.cadence).map(String.init) ?? "--",
-                        unit: "RPM",
-                        color: .blue,
-                        reserveSubtitleSpace: reservePowerSubtitle
-                    )
-                }
-            }
+    private func rawFields(for zone: DashboardMetricZone) -> [DataFieldType] {
+        switch zone {
+        case .pinned: return activeProfile.pinnedMetrics
+        case .rideAnalytics: return activeProfile.rideAnalyticsFields
+        case .lapAnalytics: return activeProfile.lapAnalyticsFields
         }
     }
     
-    private var dualSensorHeader: some View {
-        HStack(spacing: 8) {
-            sensorIdentityPill(
-                title: "SET A",
-                icon: "1.circle.fill",
-                recorder: viewModel.workoutManager.recorderA,
-                deviceNames: viewModel.deviceNames(recorder: viewModel.workoutManager.recorderA),
-                color: .blue
-            )
-            
-            sensorIdentityPill(
-                title: "SET B",
-                icon: "2.circle.fill",
-                recorder: viewModel.workoutManager.recorderB,
-                deviceNames: viewModel.deviceNames(recorder: viewModel.workoutManager.recorderB),
-                color: .purple
-            )
+    private func visibleAnalyticsFields(for zone: DashboardMetricZone) -> [DataFieldType] {
+        var seen = Set<DataFieldType>()
+        var result: [DataFieldType] = []
+        for field in rawFields(for: zone) {
+            let resolved = field.resolved(for: altitudeReference)
+            guard resolved.isAvailable(recorderA: viewModel.workoutManager.recorderA, recorderB: viewModel.workoutManager.recorderB) else {
+                continue
+            }
+            if seen.insert(resolved).inserted {
+                result.append(resolved)
+            }
         }
+        return result
     }
     
-    private func sensorIdentityPill(
-        title: String,
-        icon: String,
-        recorder: SessionRecorder,
-        deviceNames: String,
-        color: Color
-    ) -> some View {
-        let actual3s = recorder.engine.liveStandard.power3s ?? recorder.engine.liveStandard.instant ?? recorder.powerSource?.cyclingPower
-        let adj3s = altitudeReference == .seaLevel
-            ? (recorder.engine.liveSeaLevel.power3s ?? recorder.engine.liveSeaLevel.instant)
-            : (recorder.engine.liveHome.power3s ?? recorder.engine.liveHome.instant)
-        let showAdj = AltitudeContextSummary.hasMeaningfulPowerAdjustment(
-            currentAltitude: recorder.engine.currentAltitude,
-            ftpAltitude: settings.ftpAltitude,
-            reference: altitudeReference
-        ) && adj3s != nil
-        let hr = recorder.engine.currentHR ?? recorder.hrSource?.heartRate
-        
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.caption2.weight(.bold))
-                    .foregroundColor(color)
-                Text(title)
-                    .font(.caption2.weight(.black))
-                    .foregroundColor(color)
-                Text(deviceNames)
-                    .font(.caption2.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if recorder.powerSource != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(actual3s.map(String.init) ?? "--")
-                            .font(.system(.headline, design: .rounded).weight(.bold))
-                            .monospacedDigit()
-                            .foregroundColor(.powerAccent)
-                        Text("W")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(.secondary)
-                    }
-                    if showAdj, let adj = adj3s {
-                        Text("\(altitudeReference.shortLabel) \(adj)")
-                            .font(.caption2.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundColor(.teal)
-                            .lineLimit(1)
-                    }
-                }
-                
-                if recorder.hrSource != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(hr.map(String.init) ?? "--")
-                            .font(.system(.subheadline, design: .rounded).weight(.bold))
-                            .monospacedDigit()
-                            .foregroundColor(.red)
-                        Text("bpm")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(color.opacity(0.08))
-        .cornerRadius(10)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(color.opacity(0.22), lineWidth: 1)
+    private func rawFieldMatching(_ resolved: DataFieldType, in zone: DashboardMetricZone) -> DataFieldType {
+        rawFields(for: zone).first { $0.resolved(for: altitudeReference) == resolved } ?? resolved
+    }
+    
+    private func binding(for zone: DashboardMetricZone) -> Binding<[DataFieldType]> {
+        Binding(
+            get: { rawFields(for: zone) },
+            set: { persistFields($0, for: zone) }
         )
     }
     
-    @ViewBuilder
-    private var liveComparisonDeltaStrip: some View {
-        let badges = SensorComparisonCalculator.liveBadges(
-            recorderA: viewModel.workoutManager.recorderA,
-            recorderB: viewModel.workoutManager.recorderB
-        )
-        if !badges.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(badges) { badge in
-                        comparisonBadge(badge)
-                    }
-                }
-                .padding(.horizontal)
-            }
+    private func persistFields(_ updatedFields: [DataFieldType], for zone: DashboardMetricZone) {
+        var updatedProfile = viewModel.workoutManager.activeProfile
+        switch zone {
+        case .pinned:
+            updatedProfile.pinnedMetrics = updatedFields
+        case .rideAnalytics:
+            updatedProfile.rideAnalyticsFields = updatedFields
+        case .lapAnalytics:
+            updatedProfile.lapAnalyticsFields = updatedFields
         }
+        viewModel.workoutManager.activeProfile = updatedProfile
+        profileRepository.update(updatedProfile)
     }
     
-    private func comparisonBadge(_ badge: ComparisonBadgeItem) -> some View {
-        let color = badge.severity.color
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(badge.label)
-                .font(.caption2.weight(.black))
-                .foregroundColor(.secondary)
-            HStack(alignment: .lastTextBaseline, spacing: 4) {
-                Text(badge.primaryText)
-                    .font(.system(.callout, design: .monospaced).weight(.bold))
-                    .foregroundColor(color == .secondary ? .primary : color)
-                if !badge.secondaryText.isEmpty {
-                    Text(badge.secondaryText)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.secondary)
-                }
-            }
+    private func removeField(_ field: DataFieldType, from zone: DashboardMetricZone) {
+        var updated = rawFields(for: zone)
+        updated.removeAll { $0 == field }
+        persistFields(updated, for: zone)
+        WorkoutFeedback.adjustment()
+    }
+    
+    private func moveField(_ field: DataFieldType, in zone: DashboardMetricZone, delta: Int) {
+        var updated = rawFields(for: zone)
+        guard let index = updated.firstIndex(of: field) else { return }
+        let target = index + delta
+        guard updated.indices.contains(target) else { return }
+        updated.swapAt(index, target)
+        persistFields(updated, for: zone)
+        WorkoutFeedback.adjustment()
+    }
+    
+    private func pinFieldToBar(_ field: DataFieldType) {
+        var updated = activeProfile.pinnedMetrics
+        if !updated.contains(field) {
+            updated.append(field)
+            persistFields(updated, for: .pinned)
+            WorkoutFeedback.adjustment()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(color.opacity(0.1))
-        .cornerRadius(10)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(color.opacity(0.3), lineWidth: 1)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(badge.label)
-        .accessibilityValue("\(badge.primaryText) \(badge.secondaryText)")
     }
 }
 
@@ -439,7 +463,7 @@ struct AltitudeContextBar: View {
                     .cornerRadius(4)
                 
                 if horizontalSizeClass != .compact {
-                    Text("Local FTP \(summary.localFTP)W · \(summary.referenceFTPLabel) \(summary.referenceFTP)W")
+                    Text(summary.ftpSummaryText)
                         .font(.caption2.weight(.medium))
                         .foregroundColor(.secondary)
                         .monospacedDigit()
@@ -455,12 +479,12 @@ struct AltitudeContextBar: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: horizontalSizeClass == .compact ? 140 : 164)
+                .frame(width: horizontalSizeClass == .compact ? 196 : 230)
                 .accessibilityIdentifier("altitude_reference_picker")
             }
             
             if horizontalSizeClass == .compact {
-                Text("Local FTP \(summary.localFTP)W · \(summary.referenceFTPLabel) \(summary.referenceFTP)W")
+                Text(summary.ftpSummaryText)
                     .font(.caption2.weight(.medium))
                     .foregroundColor(.secondary)
                     .monospacedDigit()
@@ -468,174 +492,12 @@ struct AltitudeContextBar: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .background(Color.teal.opacity(0.08))
         .cornerRadius(12)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.teal.opacity(0.22), lineWidth: 1)
         )
-    }
-}
-
-// MARK: - Side-by-Side Dual Sensor Comparison Table
-
-struct DualSensorComparisonTable: View {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    let fields: [DataFieldType]
-    var recorderA: SessionRecorder
-    var recorderB: SessionRecorder
-    let labelA: String
-    let labelB: String
-    let settings: any SettingsProvider
-    
-    private var isCompact: Bool { horizontalSizeClass == .compact }
-    private var valueColumnWidth: CGFloat { isCompact ? 56 : 80 }
-    private var deltaColumnWidth: CGFloat { isCompact ? 82 : 112 }
-    private var columnSpacing: CGFloat { isCompact ? 6 : 8 }
-    private var horizontalPadding: CGFloat { isCompact ? 10 : 12 }
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            // Table Header
-            HStack(spacing: columnSpacing) {
-                Text("METRIC")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("SET A")
-                    .foregroundColor(.blue)
-                    .frame(width: valueColumnWidth, alignment: .trailing)
-                Text("SET B")
-                    .foregroundColor(.purple)
-                    .frame(width: valueColumnWidth, alignment: .trailing)
-                Text("Δ (A−B)")
-                    .frame(width: deltaColumnWidth, alignment: .trailing)
-            }
-            .font(.caption2.weight(.black))
-            .foregroundColor(.secondary)
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, 8)
-            .background(Color.secondary.opacity(0.08))
-            
-            Divider()
-            
-            ForEach(Array(fields.enumerated()), id: \.element.id) { index, field in
-                let valA = field.value(for: recorderA.engine, settings: settings)
-                let valB = field.value(for: recorderB.engine, settings: settings)
-                let formattedA = valA.map { field.format($0, unitSystem: settings.unitSystem) } ?? "--"
-                let formattedB = valB.map { field.format($0, unitSystem: settings.unitSystem) } ?? "--"
-                let delta = SensorComparisonCalculator.fieldDelta(
-                    field: field,
-                    valueA: valA,
-                    valueB: valB,
-                    unitSystem: settings.unitSystem
-                )
-                let unit = field.unit(for: settings.unitSystem)
-                
-                HStack(spacing: columnSpacing) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(field.color)
-                            .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(field.compactLabel)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                            if !unit.isEmpty {
-                                Text(unit)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    
-                    Text(formattedA)
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                        .monospacedDigit()
-                        .foregroundColor(valA != nil ? .primary : .secondary)
-                        .frame(width: valueColumnWidth, alignment: .trailing)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    
-                    Text(formattedB)
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                        .monospacedDigit()
-                        .foregroundColor(valB != nil ? .primary : .secondary)
-                        .frame(width: valueColumnWidth, alignment: .trailing)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    
-                    Text(delta.text)
-                        .font(.system(.caption2, design: .monospaced).weight(.bold))
-                        .foregroundColor(delta.severity.color)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 3)
-                        .background(delta.severity == .neutral ? Color.clear : delta.severity.color.opacity(0.12))
-                        .cornerRadius(6)
-                        .frame(width: deltaColumnWidth, alignment: .trailing)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, 8)
-                .background(index.isMultiple(of: 2) ? Color.clear : Color.secondary.opacity(0.035))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(field.compactLabel)
-                .accessibilityValue("Set A \(formattedA), Set B \(formattedB), difference \(delta.text)")
-                
-                if index < fields.count - 1 {
-                    Divider()
-                        .padding(.leading, horizontalPadding)
-                }
-            }
-        }
-        .background(Color.secondary.opacity(0.04))
-        .cornerRadius(12)
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
-        )
-        .accessibilityIdentifier("dual_sensor_comparison_table")
-    }
-}
-
-// MARK: - Quick Metric View
-
-struct QuickMetricView: View {
-    let label: String
-    let value: String
-    let unit: String
-    let color: Color
-    var subtitle: String? = nil
-    var subtitleColor: Color = .secondary
-    var reserveSubtitleSpace: Bool = false
-    
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            Text(label).font(.caption2.weight(.black)).foregroundColor(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(.title3, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                Text(unit).font(.caption2.weight(.bold)).foregroundColor(.secondary)
-            }
-            .foregroundColor(color)
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption2.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundColor(subtitleColor)
-            } else if reserveSubtitleSpace {
-                Text(" ")
-                    .font(.caption2.weight(.bold))
-                    .opacity(0)
-                    .accessibilityHidden(true)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(label)
-        .accessibilityValue(subtitle.map { "\(value) \(unit), \($0)" } ?? "\(value) \(unit)")
     }
 }

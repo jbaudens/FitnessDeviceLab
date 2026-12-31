@@ -25,6 +25,16 @@ struct UsabilityAndHIGTests {
     
     @Test func defaultCyclingProfileShowsLivePowerAltitudePowerAndHeartRateOnPageOne() throws {
         let profile = ActivityProfile.defaultProfile
+        #expect(profile.pinnedMetrics.contains(.power3s))
+        #expect(profile.pinnedMetrics.contains(.currentHR))
+        #expect(profile.pinnedMetrics.contains(.speed))
+        #expect(profile.rideAnalyticsFields.contains(.avgPower))
+        #expect(profile.rideAnalyticsFields.contains(.normalizedPower))
+        #expect(profile.rideAnalyticsFields.contains(.rideAvgPowerDelta))
+        #expect(profile.lapAnalyticsFields.contains(.lapAvgPower))
+        #expect(profile.lapAnalyticsFields.contains(.lapAvgHR))
+        #expect(profile.lapAnalyticsFields.contains(.lapAvgPowerDelta))
+        
         #expect(profile.pages.count >= 2)
         #expect(profile.pages[0].title == "Pacing & Altitude")
         
@@ -41,17 +51,127 @@ struct UsabilityAndHIGTests {
         let decoded = try JSONDecoder().decode(DataPage.self, from: legacyJSON)
         #expect(decoded.title == "")
         #expect(decoded.fields == [.power3s, .currentHR])
+        
+        // Verify ActivityProfile Codable backwards compatibility when pinned/ride/lap keys are absent
+        let legacyProfileJSON = Data("""
+        {
+            "id": "22222222-2222-2222-2222-222222222222",
+            "name": "Legacy Profile",
+            "iconName": "bicycle",
+            "colorName": "blue",
+            "pages": [],
+            "graphs": [{"workout": {}}]
+        }
+        """.utf8)
+        let decodedProfile = try JSONDecoder().decode(ActivityProfile.self, from: legacyProfileJSON)
+        #expect(decodedProfile.pinnedMetrics == ActivityProfile.defaultPinnedMetrics)
+        #expect(decodedProfile.rideAnalyticsFields == ActivityProfile.defaultRideAnalyticsFields)
+        #expect(decodedProfile.lapAnalyticsFields == ActivityProfile.defaultLapAnalyticsFields)
+    }
+    
+    @Test func derivedDualSetDeltaFieldsRespectSharedSensorsAndComputeAverages() {
+        let settings = MockSettingsProvider()
+        let recA = SessionRecorder(settings: settings)
+        let recB = SessionRecorder(settings: settings)
+        
+        let trainerA = MockTrainer(name: "Trainer A")
+        trainerA.capabilities = [.cyclingPower, .heartRate, .cadence]
+        recA.powerSource = PowerSensor(peripheral: trainerA)
+        recA.hrSource = HeartRateSensor(peripheral: trainerA)
+        recA.cadenceSource = CadenceSensor(peripheral: trainerA)
+        
+        // Single-set ride: derived deltas must stay hidden
+        #expect(DataFieldType.rideAvgPowerDelta.isAvailable(recorderA: recA, recorderB: recB) == false)
+        #expect(DataFieldType.rideAvgHRDelta.isAvailable(recorderA: recA, recorderB: recB) == false)
+        #expect(DataFieldType.lapAvgPowerDelta.isAvailable(recorderA: recA, recorderB: recB) == false)
+        #expect(DataFieldType.avgPower.isAvailable(recorderA: recA, recorderB: recB) == true)
+        
+        // Connect Set B with Power + HR (no Cadence)
+        let trainerB = MockTrainer(name: "Pedals B")
+        trainerB.capabilities = [.cyclingPower, .heartRate]
+        recB.powerSource = PowerSensor(peripheral: trainerB)
+        recB.hrSource = HeartRateSensor(peripheral: trainerB)
+        
+        #expect(DataFieldType.rideAvgPowerDelta.isAvailable(recorderA: recA, recorderB: recB) == true)
+        #expect(DataFieldType.lapNPDelta.isAvailable(recorderA: recA, recorderB: recB) == true)
+        #expect(DataFieldType.rideAvgHRDelta.isAvailable(recorderA: recA, recorderB: recB) == true)
+        #expect(DataFieldType.rideAvgCadenceDelta.isAvailable(recorderA: recA, recorderB: recB) == false)
+        
+        // Populate ride & lap averages directly on engines and verify formatted deltas
+        recA.engine.calculatedMetrics.standard.avgPower = 260
+        recB.engine.calculatedMetrics.standard.avgPower = 250
+        recA.engine.currentLapMetrics.hr.avg = 154
+        recB.engine.currentLapMetrics.hr.avg = 152
+        
+        let ridePowerDelta = DataFieldType.rideAvgPowerDelta.dualDeltaDisplay(
+            recorderA: recA,
+            recorderB: recB,
+            settings: settings
+        )
+        #expect(ridePowerDelta?.value == "+10W (+4.0%)")
+        #expect(ridePowerDelta?.unit == "")
+        
+        let lapHRDelta = DataFieldType.lapAvgHRDelta.dualDeltaDisplay(
+            recorderA: recA,
+            recorderB: recB,
+            settings: settings
+        )
+        #expect(lapHRDelta?.value == "+2")
+        #expect(lapHRDelta?.unit == "bpm")
+        
+        // Verify lap HR and cadence badge helpers
+        let hrBadge = SensorComparisonCalculator.lapHRDeltaBadge(avgHRA: 155, avgHRB: 150)
+        #expect(hrBadge?.text == "HR +5")
+        #expect(hrBadge?.severity == .caution)
+        
+        let cadBadge = SensorComparisonCalculator.lapCadenceDeltaBadge(avgCadA: 90, avgCadB: 91)
+        #expect(cadBadge?.text == "CAD -1")
+        #expect(cadBadge?.severity == .good)
     }
     
     // MARK: - Altitude Reference & Coach Context
     
     @Test func altitudeReferenceMapsFieldsAndComputesCoachSummary() {
-        #expect(DataFieldType.slPower3s.resolved(for: .home) == .homePower3s)
-        #expect(DataFieldType.lapSlAvgPower.resolved(for: .home) == .lapHomeAvgPower)
-        #expect(DataFieldType.slNP.resolved(for: .home) == .homeNP)
-        #expect(DataFieldType.homePower3s.resolved(for: .seaLevel) == .slPower3s)
-        #expect(DataFieldType.lapHomeNP.resolved(for: .seaLevel) == .lapSlNP)
+        // Unified 3-way switcher: standard power fields adapt to Current / Home / Sea Level
+        #expect(DataFieldType.power3s.resolved(for: .current) == .power3s)
+        #expect(DataFieldType.power3s.resolved(for: .home) == .homePower3s)
+        #expect(DataFieldType.power3s.resolved(for: .seaLevel) == .slPower3s)
+        #expect(DataFieldType.normalizedPower.resolved(for: .home) == .homeNP)
+        #expect(DataFieldType.normalizedPower.resolved(for: .seaLevel) == .slNP)
+        #expect(DataFieldType.lapAvgPower.resolved(for: .current) == .lapAvgPower)
+        #expect(DataFieldType.lapAvgPower.resolved(for: .home) == .lapHomeAvgPower)
+        #expect(DataFieldType.lapAvgPower.resolved(for: .seaLevel) == .lapSlAvgPower)
+        #expect(DataFieldType.lapNP.resolved(for: .seaLevel) == .lapSlNP)
         #expect(DataFieldType.currentHR.resolved(for: .home) == .currentHR)
+        
+        // Explicit Sea Level / Home fields stay fixed for side-by-side comparison if manually added
+        #expect(DataFieldType.slPower3s.resolved(for: .current) == .slPower3s)
+        #expect(DataFieldType.slPower3s.resolved(for: .home) == .slPower3s)
+        #expect(DataFieldType.homePower3s.resolved(for: .seaLevel) == .homePower3s)
+        
+        // Current reference at home altitude notes "At Home Alt." and disables adjustment subtitle
+        let atHomeCurrent = AltitudeContextSummary.compute(
+            currentAltitude: 1600,
+            ftpAltitude: 1600,
+            userFTP: 250,
+            reference: .current,
+            unitSystem: .metric
+        )
+        #expect(atHomeCurrent.referenceFTPLabel == "Local FTP")
+        #expect(atHomeCurrent.localFTP == 250)
+        #expect(atHomeCurrent.referenceFTP == 250)
+        #expect(atHomeCurrent.ftpSummaryText.contains("At Home Alt."))
+        #expect(AltitudeContextSummary.hasMeaningfulPowerAdjustment(
+            currentAltitude: 2500,
+            ftpAltitude: 1600,
+            reference: .current
+        ) == false)
+        #expect(AltitudeContextSummary.actualPowerSubtitle(
+            actualPower: 200,
+            currentAltitude: 2500,
+            ftpAltitude: 1600,
+            reference: .current
+        ) == nil)
         
         let seaLevelSummary = AltitudeContextSummary.compute(
             currentAltitude: 0,
@@ -91,29 +211,29 @@ struct UsabilityAndHIGTests {
         #expect(homeSummary.referenceFTPLabel == "Home FTP")
         #expect(homeSummary.localFTP < 250)
         
-        // Hero subtitle stability: small GPS altitude jitter near home must not flicker "HOME ...W"
-        #expect(AltitudeContextSummary.adjustedPowerSubtitle(
-            adjustedPower: 201,
+        // Hero subtitle stability: small GPS altitude jitter near home must not flicker
+        #expect(AltitudeContextSummary.actualPowerSubtitle(
+            actualPower: 201,
             currentAltitude: 1615,
             ftpAltitude: 1600,
             reference: .home
         ) == nil)
         
-        // At 1600m with Sea Level reference, subtitle stays present even at 0W (coasting)
-        #expect(AltitudeContextSummary.adjustedPowerSubtitle(
-            adjustedPower: 0,
+        // At 1600m with Sea Level reference, ACT subtitle stays present even at 0W (coasting)
+        #expect(AltitudeContextSummary.actualPowerSubtitle(
+            actualPower: 0,
             currentAltitude: 1600,
             ftpAltitude: 1600,
             reference: .seaLevel
-        ) == "SL 0W")
+        ) == "ACT 0W")
         
-        // Traveling well above home altitude shows Home equivalent power consistently
-        #expect(AltitudeContextSummary.adjustedPowerSubtitle(
-            adjustedPower: 220,
+        // Traveling well above home altitude with Home reference shows raw ACT subtitle
+        #expect(AltitudeContextSummary.actualPowerSubtitle(
+            actualPower: 200,
             currentAltitude: 2500,
             ftpAltitude: 1600,
             reference: .home
-        ) == "HOME 220W")
+        ) == "ACT 200W")
     }
     
     // MARK: - Dual Sensor Comparison Calculator & Overlay Metrics

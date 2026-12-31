@@ -10,6 +10,7 @@ public enum DataFieldCategory: String, CaseIterable, Identifiable, Sendable {
     case heartRateAndHRV = "Heart Rate & HRV"
     case cadenceAndMotion = "Cadence & Motion"
     case lapMetrics = "Lap Metrics"
+    case dualSensorDeltas = "Dual-Set Deltas (A−B)"
     
     public var id: String { rawValue }
     
@@ -124,6 +125,16 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
     case lapHomeTSS = "Lap Home TSS®"
     case lapHomeWkg = "Lap Home W/kg"
     
+    // Derived Dual-Set Average Deltas (Set A − Set B, shown only when 2 sets share the modality)
+    case rideAvgPowerDelta = "Avg Power Δ"
+    case rideNPDelta = "NP® Δ"
+    case rideAvgHRDelta = "Avg HR Δ"
+    case rideAvgCadenceDelta = "Avg Cad Δ"
+    case lapAvgPowerDelta = "Lap Avg Pwr Δ"
+    case lapNPDelta = "Lap NP® Δ"
+    case lapAvgHRDelta = "Lap Avg HR Δ"
+    case lapAvgCadenceDelta = "Lap Avg Cad Δ"
+    
     public var id: String { rawValue }
     
     /// Category used when organizing fields in the Activity Profile editor.
@@ -148,7 +159,94 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
              .lapSlAvgPower, .lapSlMaxPower, .lapSlMinPower, .lapSlNP, .lapSlIF, .lapSlTSS, .lapSlWkg,
              .lapHomeAvgPower, .lapHomeMaxPower, .lapHomeMinPower, .lapHomeNP, .lapHomeIF, .lapHomeTSS, .lapHomeWkg:
             return .lapMetrics
+        case .rideAvgPowerDelta, .rideNPDelta, .rideAvgHRDelta, .rideAvgCadenceDelta,
+             .lapAvgPowerDelta, .lapNPDelta, .lapAvgHRDelta, .lapAvgCadenceDelta:
+            return .dualSensorDeltas
         }
+    }
+    
+    /// True for derived Set A − Set B average comparison metrics.
+    public var isDualSensorDelta: Bool {
+        category == .dualSensorDeltas
+    }
+    
+    /// True for current-lap scoped metrics (including derived lap deltas).
+    public var isLapMetric: Bool {
+        category == .lapMetrics || [
+            .lapAvgPowerDelta, .lapNPDelta, .lapAvgHRDelta, .lapAvgCadenceDelta
+        ].contains(self)
+    }
+    
+    /// True for live / instantaneous telemetry well-suited for the permanently pinned bar.
+    public var isLiveMetric: Bool {
+        switch self {
+        case .currentHR, .currentPower, .power3s, .power10s, .power30s, .wattsPerKg, .powerBalance,
+             .slPower, .slPower3s, .slPower10s, .slPower30s, .slWkg,
+             .homePower, .homePower3s, .homePower10s, .homePower30s, .homeWkg,
+             .cadence, .speed, .altitude, .dfaAlpha1:
+            return true
+        default:
+            return false
+        }
+    }
+    
+    /// Maps a derived dual-set delta field to the underlying per-recorder metric it compares.
+    public var underlyingDeltaField: DataFieldType? {
+        switch self {
+        case .rideAvgPowerDelta: return .avgPower
+        case .rideNPDelta: return .normalizedPower
+        case .rideAvgHRDelta: return .avgHR
+        case .rideAvgCadenceDelta: return .avgCadence
+        case .lapAvgPowerDelta: return .lapAvgPower
+        case .lapNPDelta: return .lapNP
+        case .lapAvgHRDelta: return .lapAvgHR
+        case .lapAvgCadenceDelta: return .lapAvgCadence
+        default: return nil
+        }
+    }
+    
+    /// Returns true if this metric should be visible given the active sensor sets.
+    /// Derived dual-set delta metrics are shown only when both Set A and Set B provide the required sensor modality.
+    @MainActor
+    public func isAvailable(recorderA: SessionRecorder, recorderB: SessionRecorder) -> Bool {
+        switch self {
+        case .rideAvgPowerDelta, .rideNPDelta, .lapAvgPowerDelta, .lapNPDelta:
+            return recorderA.powerSource != nil && recorderB.powerSource != nil
+        case .rideAvgHRDelta, .lapAvgHRDelta:
+            return recorderA.hrSource != nil && recorderB.hrSource != nil
+        case .rideAvgCadenceDelta, .lapAvgCadenceDelta:
+            return recorderA.cadenceSource != nil && recorderB.cadenceSource != nil
+        default:
+            return true
+        }
+    }
+    
+    /// Computes formatted display value, unit, and severity color for a derived dual-set delta metric.
+    @MainActor
+    public func dualDeltaDisplay(
+        recorderA: SessionRecorder,
+        recorderB: SessionRecorder,
+        settings: SettingsProvider,
+        altitudeReference: AltitudePowerReference = .current
+    ) -> (value: String, unit: String, color: Color)? {
+        guard let rawBaseField = underlyingDeltaField else { return nil }
+        let baseField = rawBaseField.resolved(for: altitudeReference)
+        let valA = baseField.value(for: recorderA.engine, settings: settings)
+        let valB = baseField.value(for: recorderB.engine, settings: settings)
+        let delta = SensorComparisonCalculator.fieldDelta(
+            field: baseField,
+            valueA: valA,
+            valueB: valB,
+            unitSystem: settings.unitSystem
+        )
+        let unitText: String
+        if baseField.isWattageField {
+            unitText = "" // Wattage delta already includes W and % (e.g. "+4W (+1.6%)")
+        } else {
+            unitText = baseField.unit(for: settings.unitSystem)
+        }
+        let tint: Color = delta.severity == .neutral ? .secondary : delta.severity.color
+        return (delta.text, unitText, tint)
     }
     
     var isHR: Bool {
@@ -194,53 +292,54 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
         }
     }
     
-    /// Maps altitude-adjusted fields between Sea Level and Home reference elevations.
+    /// Maps standard power metrics to the active altitude reference (`Current`, `Home`, or `Sea Level`).
+    /// Explicit Sea Level (`sl*`) and Home (`home*`) fields stay fixed so riders can still place them side-by-side if desired.
     public func resolved(for reference: AltitudePowerReference) -> DataFieldType {
         switch reference {
+        case .current:
+            return self
         case .seaLevel:
             switch self {
-            case .homePower: return .slPower
-            case .homePower3s: return .slPower3s
-            case .homePower10s: return .slPower10s
-            case .homePower30s: return .slPower30s
-            case .homeAvgPower: return .slAvgPower
-            case .homeMaxPower: return .slMaxPower
-            case .homeMinPower: return .slMinPower
-            case .homeNP: return .slNP
-            case .homeIF: return .slIF
-            case .homeTSS: return .slTSS
-            case .homeWkg: return .slWkg
-            case .homeFTP: return .slFTP
-            case .lapHomeAvgPower: return .lapSlAvgPower
-            case .lapHomeMaxPower: return .lapSlMaxPower
-            case .lapHomeMinPower: return .lapSlMinPower
-            case .lapHomeNP: return .lapSlNP
-            case .lapHomeIF: return .lapSlIF
-            case .lapHomeTSS: return .lapSlTSS
-            case .lapHomeWkg: return .lapSlWkg
+            case .currentPower: return .slPower
+            case .power3s: return .slPower3s
+            case .power10s: return .slPower10s
+            case .power30s: return .slPower30s
+            case .avgPower: return .slAvgPower
+            case .maxPower: return .slMaxPower
+            case .minPower: return .slMinPower
+            case .normalizedPower: return .slNP
+            case .intensityFactor: return .slIF
+            case .tss: return .slTSS
+            case .wattsPerKg: return .slWkg
+            case .localFTP: return .slFTP
+            case .lapAvgPower: return .lapSlAvgPower
+            case .lapMaxPower: return .lapSlMaxPower
+            case .lapMinPower: return .lapSlMinPower
+            case .lapNP: return .lapSlNP
+            case .lapIF: return .lapSlIF
+            case .lapTSS: return .lapSlTSS
             default: return self
             }
         case .home:
             switch self {
-            case .slPower: return .homePower
-            case .slPower3s: return .homePower3s
-            case .slPower10s: return .homePower10s
-            case .slPower30s: return .homePower30s
-            case .slAvgPower: return .homeAvgPower
-            case .slMaxPower: return .homeMaxPower
-            case .slMinPower: return .homeMinPower
-            case .slNP: return .homeNP
-            case .slIF: return .homeIF
-            case .slTSS: return .homeTSS
-            case .slWkg: return .homeWkg
-            case .slFTP: return .homeFTP
-            case .lapSlAvgPower: return .lapHomeAvgPower
-            case .lapSlMaxPower: return .lapHomeMaxPower
-            case .lapSlMinPower: return .lapHomeMinPower
-            case .lapSlNP: return .lapHomeNP
-            case .lapSlIF: return .lapHomeIF
-            case .lapSlTSS: return .lapHomeTSS
-            case .lapSlWkg: return .lapHomeWkg
+            case .currentPower: return .homePower
+            case .power3s: return .homePower3s
+            case .power10s: return .homePower10s
+            case .power30s: return .homePower30s
+            case .avgPower: return .homeAvgPower
+            case .maxPower: return .homeMaxPower
+            case .minPower: return .homeMinPower
+            case .normalizedPower: return .homeNP
+            case .intensityFactor: return .homeIF
+            case .tss: return .homeTSS
+            case .wattsPerKg: return .homeWkg
+            case .localFTP: return .homeFTP
+            case .lapAvgPower: return .lapHomeAvgPower
+            case .lapMaxPower: return .lapHomeMaxPower
+            case .lapMinPower: return .lapHomeMinPower
+            case .lapNP: return .lapHomeNP
+            case .lapIF: return .lapHomeIF
+            case .lapTSS: return .lapHomeTSS
             default: return self
             }
         }
@@ -381,6 +480,9 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
         case .lapHomeWkg:
             guard settings.userWeight > 0 else { return nil }
             return engine.currentLapMetrics.home.avgPower.map { $0 / settings.userWeight }
+        case .rideAvgPowerDelta, .rideNPDelta, .rideAvgHRDelta, .rideAvgCadenceDelta,
+             .lapAvgPowerDelta, .lapNPDelta, .lapAvgHRDelta, .lapAvgCadenceDelta:
+            return nil
         }
     }
     
@@ -390,14 +492,15 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
     
     func unit(for unitSystem: UnitSystem) -> String {
         switch self {
-        case .currentHR, .avgHR, .maxHR, .minHR, .lapAvgHR, .lapMaxHR, .lapMinHR: return "bpm"
+        case .currentHR, .avgHR, .maxHR, .minHR, .lapAvgHR, .lapMaxHR, .lapMinHR, .rideAvgHRDelta, .lapAvgHRDelta: return "bpm"
         case .dfaAlpha1: return "idx"
         case .avnn, .sdnn, .rmssd: return "ms"
         case .pnn50: return "%"
         case .currentPower, .power3s, .power10s, .power30s, .avgPower, .maxPower, .minPower, .normalizedPower, .localFTP, .slPower, .slPower3s, .slPower10s, .slPower30s, .slAvgPower, .slMaxPower, .slMinPower, .slNP, .slFTP, .homePower, .homePower3s, .homePower10s, .homePower30s, .homeAvgPower, .homeMaxPower, .homeMinPower, .homeNP, .homeFTP, .lapAvgPower, .lapMaxPower, .lapMinPower, .lapNP, .lapSlAvgPower, .lapSlMaxPower, .lapSlMinPower, .lapSlNP, .lapHomeAvgPower, .lapHomeMaxPower, .lapHomeMinPower, .lapHomeNP: return "W"
+        case .rideAvgPowerDelta, .rideNPDelta, .lapAvgPowerDelta, .lapNPDelta: return ""
         case .intensityFactor, .slIF, .homeIF, .lapIF, .lapSlIF, .lapHomeIF: return "IF"
         case .tss, .slTSS, .homeTSS, .lapTSS, .lapSlTSS, .lapHomeTSS: return "TSS"
-        case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence: return "rpm"
+        case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence, .rideAvgCadenceDelta, .lapAvgCadenceDelta: return "rpm"
         case .powerBalance: return "%L"
         case .altitude: return unitSystem == .imperial ? "ft" : "m"
         case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed: return unitSystem == .imperial ? "mph" : "km/h"
@@ -409,7 +512,7 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
     
     var color: Color {
         switch self {
-        case .currentHR, .avgHR, .maxHR, .minHR, .lapAvgHR, .lapMaxHR, .lapMinHR: return .red
+        case .currentHR, .avgHR, .maxHR, .minHR, .lapAvgHR, .lapMaxHR, .lapMinHR, .rideAvgHRDelta, .lapAvgHRDelta: return .red
         case .dfaAlpha1, .avnn, .sdnn, .rmssd, .pnn50: return .purple
         case .slPower, .slPower3s, .slPower10s, .slPower30s, .slAvgPower, .slMaxPower, .slMinPower, .slNP, .slWkg, .slFTP,
              .homePower, .homePower3s, .homePower10s, .homePower30s, .homeAvgPower, .homeMaxPower, .homeMinPower, .homeNP, .homeWkg, .homeFTP,
@@ -417,11 +520,12 @@ public enum DataFieldType: String, CaseIterable, Identifiable, Codable, Sendable
              .lapHomeAvgPower, .lapHomeMaxPower, .lapHomeMinPower, .lapHomeNP, .lapHomeWkg:
             return .teal
         case .intensityFactor, .tss, .slIF, .slTSS, .homeIF, .homeTSS, .lapNP, .lapIF, .lapTSS, .lapSlIF, .lapSlTSS, .lapHomeIF, .lapHomeTSS: return .orange
-        case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence: return .blue
+        case .cadence, .avgCadence, .maxCadence, .minCadence, .lapAvgCadence, .lapMaxCadence, .lapMinCadence, .rideAvgCadenceDelta, .lapAvgCadenceDelta: return .blue
         case .speed, .avgSpeed, .lapSpeed, .lapAvgSpeed, .lapMaxSpeed, .distance, .lapDistance: return .green
         case .powerBalance: return .orange
         case .altitude: return .green
         case .lapTime: return .secondary
+        case .rideAvgPowerDelta, .rideNPDelta, .lapAvgPowerDelta, .lapNPDelta: return .indigo
         default: return .powerAccent
         }
     }
@@ -457,15 +561,111 @@ struct DataFieldGrid: View {
     var engine: DataFieldEngine
     let fields: [DataFieldType]
     let settings: SettingsProvider
+    var recorderA: SessionRecorder? = nil
+    var recorderB: SessionRecorder? = nil
+    var altitudeReference: AltitudePowerReference = .current
+    var isWide: Bool = false
+    var isEditing: Bool = false
+    var onRemove: ((DataFieldType) -> Void)? = nil
+    var onMoveLeft: ((DataFieldType) -> Void)? = nil
+    var onMoveRight: ((DataFieldType) -> Void)? = nil
+    var onPinToBar: ((DataFieldType) -> Void)? = nil
     
     var body: some View {
+        let minWidth: CGFloat = isWide ? 148 : 108
+        let maxWidth: CGFloat = isWide ? 220 : 170
         let cols = [
-            GridItem(.adaptive(minimum: 100, maximum: 160), spacing: 8)
+            GridItem(.adaptive(minimum: minWidth, maximum: maxWidth), spacing: isWide ? 10 : 8)
         ]
         
-        LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
-            ForEach(fields) { field in
-                DataFieldTile(type: field, engine: engine, settings: settings)
+        LazyVGrid(columns: cols, alignment: .leading, spacing: isWide ? 10 : 8) {
+            ForEach(Array(fields.enumerated()), id: \.element.id) { index, field in
+                let tile = DataFieldTile(
+                    type: field,
+                    engine: engine,
+                    settings: settings,
+                    recorderA: recorderA,
+                    recorderB: recorderB,
+                    altitudeReference: altitudeReference,
+                    isWide: isWide
+                )
+                
+                tile
+                    .overlay(alignment: .topTrailing) {
+                        if isEditing, let onRemove {
+                            HStack(spacing: 4) {
+                                if index > 0, let onMoveLeft {
+                                    Button {
+                                        onMoveLeft(field)
+                                    } label: {
+                                        Image(systemName: "chevron.left")
+                                            .font(.caption2.weight(.bold))
+                                            .frame(width: 24, height: 24)
+                                            .background(Color.systemBackground.opacity(0.95))
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Move \(field.rawValue) earlier")
+                                }
+                                if index < fields.count - 1, let onMoveRight {
+                                    Button {
+                                        onMoveRight(field)
+                                    } label: {
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.bold))
+                                            .frame(width: 24, height: 24)
+                                            .background(Color.systemBackground.opacity(0.95))
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Move \(field.rawValue) later")
+                                }
+                                Button(role: .destructive) {
+                                    onRemove(field)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .font(.callout)
+                                        .foregroundColor(.red)
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.systemBackground.opacity(0.95))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(field.rawValue)")
+                            }
+                            .padding(4)
+                        }
+                    }
+                    .contextMenu {
+                        if let onPinToBar, !field.isDualSensorDelta {
+                            Button {
+                                onPinToBar(field)
+                            } label: {
+                                Label("Pin to Top Bar", systemImage: "pin.fill")
+                            }
+                        }
+                        if index > 0, let onMoveLeft {
+                            Button {
+                                onMoveLeft(field)
+                            } label: {
+                                Label("Move Earlier", systemImage: "arrow.left")
+                            }
+                        }
+                        if index < fields.count - 1, let onMoveRight {
+                            Button {
+                                onMoveRight(field)
+                            } label: {
+                                Label("Move Later", systemImage: "arrow.right")
+                            }
+                        }
+                        if let onRemove {
+                            Button(role: .destructive) {
+                                onRemove(field)
+                            } label: {
+                                Label("Remove Metric", systemImage: "trash")
+                            }
+                        }
+                    }
             }
         }
     }
@@ -479,10 +679,11 @@ struct DataFieldDisplayView: View {
     let value: String
     let unit: String
     let color: Color
+    var isWide: Bool = false
     
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 4) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: isWide ? 4 : 2) {
                 Text(label)
                     .font(.caption2.weight(.bold))
                     .foregroundColor(.secondary)
@@ -490,28 +691,30 @@ struct DataFieldDisplayView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 
-                HStack(alignment: .lastTextBaseline, spacing: 2) {
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
                     Text(value)
-                        .font(.system(.title3, design: .rounded).weight(.bold))
+                        .font(.system(isWide ? .title2 : .title3, design: .rounded).weight(.bold))
                         .monospacedDigit()
                         .foregroundColor(color)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.65)
                     
-                    Text(unit)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                    if !unit.isEmpty {
+                        Text(unit)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
+        .padding(.vertical, isWide ? 10 : 8)
+        .padding(.horizontal, isWide ? 12 : 10)
         .background(color.opacity(0.08))
-        .cornerRadius(8)
+        .cornerRadius(10)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: 10)
                 .stroke(color.opacity(0.18), lineWidth: 0.75)
         )
         .accessibilityElement(children: .combine)
@@ -524,14 +727,37 @@ struct DataFieldTile: View {
     let type: DataFieldType
     var engine: DataFieldEngine
     let settings: SettingsProvider
+    var recorderA: SessionRecorder? = nil
+    var recorderB: SessionRecorder? = nil
+    var altitudeReference: AltitudePowerReference = .current
+    var isWide: Bool = false
     
     var body: some View {
-        DataFieldDisplayView(
-            label: type.compactLabel,
-            value: valueText,
-            unit: type.unit(for: settings.unitSystem),
-            color: type.color
-        )
+        if type.isDualSensorDelta,
+           let recA = recorderA,
+           let recB = recorderB,
+           let delta = type.dualDeltaDisplay(
+               recorderA: recA,
+               recorderB: recB,
+               settings: settings,
+               altitudeReference: altitudeReference
+           ) {
+            DataFieldDisplayView(
+                label: type.compactLabel,
+                value: delta.value,
+                unit: delta.unit,
+                color: delta.color,
+                isWide: isWide
+            )
+        } else {
+            DataFieldDisplayView(
+                label: type.compactLabel,
+                value: valueText,
+                unit: type.unit(for: settings.unitSystem),
+                color: type.color,
+                isWide: isWide
+            )
+        }
     }
     
     private var valueText: String {

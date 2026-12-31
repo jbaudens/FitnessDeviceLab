@@ -129,18 +129,48 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
     private static let batteryLevelUUID = CBUUID(string: "2A19")
     
     public func discoverServices() {
-        peripheral.discoverServices([
+        let requested = [
             Self.heartRateServiceUUID,
             Self.cyclingPowerServiceUUID,
             Self.fitnessMachineServiceUUID,
             Self.cscServiceUUID,
             Self.deviceInfoServiceUUID,
             Self.batteryServiceUUID
-        ])
+        ]
+        BLEDiagnosticsLogger.shared.log(
+            .discovery,
+            device: name,
+            deviceID: id,
+            message: "discoverServices requested=[\(requested.map(\.uuidString).joined(separator: ","))]"
+        )
+        peripheral.discoverServices(requested)
     }
     
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard let services = peripheral.services else { return }
+        if let error {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "didDiscoverServices error=\(BLEDiagnosticsLogger.describeError(error))"
+            )
+            return
+        }
+        guard let services = peripheral.services else {
+            BLEDiagnosticsLogger.shared.log(
+                .discovery,
+                device: name,
+                deviceID: id,
+                message: "didDiscoverServices services=nil"
+            )
+            return
+        }
+        BLEDiagnosticsLogger.shared.log(
+            .discovery,
+            device: name,
+            deviceID: id,
+            message: "didDiscoverServices found=[\(services.map(\.uuid.uuidString).joined(separator: ","))]"
+        )
         for service in services {
             if service.uuid == Self.heartRateServiceUUID { self.capabilities.insert(.heartRate) }
             if service.uuid == Self.cyclingPowerServiceUUID { self.capabilities.insert(.cyclingPower) }
@@ -173,11 +203,33 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
     }
     
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        if let error {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "didDiscoverCharacteristics service=\(service.uuid.uuidString) error=\(BLEDiagnosticsLogger.describeError(error))"
+            )
+            return
+        }
         guard let characteristics = service.characteristics else { return }
+        let summary = characteristics.map { "\($0.uuid.uuidString)(\(BLEDiagnosticsLogger.describeProperties($0.properties)))" }.joined(separator: ", ")
+        BLEDiagnosticsLogger.shared.log(
+            .discovery,
+            device: name,
+            deviceID: id,
+            message: "didDiscoverCharacteristics service=\(service.uuid.uuidString) chars=[\(summary)]"
+        )
         for characteristic in characteristics {
             if characteristic.uuid == Self.fitnessMachineControlPointUUID {
                 self.controlPointCharacteristic = characteristic
                 if characteristic.properties.contains(.indicate) || characteristic.properties.contains(.notify) {
+                    BLEDiagnosticsLogger.shared.log(
+                        .discovery,
+                        device: name,
+                        deviceID: id,
+                        message: "setNotifyValue(true) char=\(characteristic.uuid.uuidString)"
+                    )
                     peripheral.setNotifyValue(true, for: characteristic)
                 }
                 continue
@@ -186,6 +238,12 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
                 // Defer enabling indications on 0x2A66 until calibration is explicitly requested
                 // so power meters like Garmin Vector 3 aren't destabilized during initial connection.
                 self.powerControlPointCharacteristic = characteristic
+                BLEDiagnosticsLogger.shared.log(
+                    .discovery,
+                    device: name,
+                    deviceID: id,
+                    message: "deferredNotify char=\(characteristic.uuid.uuidString) (on-demand calibration)"
+                )
                 continue
             }
             
@@ -193,48 +251,89 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
                 peripheral.readValue(for: characteristic)
             }
             if characteristic.properties.contains(.notify) {
+                BLEDiagnosticsLogger.shared.log(
+                    .discovery,
+                    device: name,
+                    deviceID: id,
+                    message: "setNotifyValue(true) char=\(characteristic.uuid.uuidString)"
+                )
                 peripheral.setNotifyValue(true, for: characteristic)
             }
         }
     }
     
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "didUpdateValue char=\(characteristic.uuid.uuidString) error=\(BLEDiagnosticsLogger.describeError(error))"
+            )
+            return
+        }
         guard let data = characteristic.value else { return }
         
         self.rawDataHex = data.map { String(format: "%02hhx", $0) }.joined(separator: " ")
         
+        var parsedSummary = ""
         switch characteristic.uuid {
         case Self.fitnessMachineFeatureUUID:
             ftmsHandler.parseFeatures(data: data, peripheral: self)
+            parsedSummary = "ftmsFeatures res=\(supportsResistanceControl) pwr=\(supportsPowerControl) sim=\(supportsSimulationControl)"
         case Self.supportedResistanceLevelRangeUUID:
             ftmsHandler.parseResistanceRange(data: data)
+            parsedSummary = "ftmsResistanceRange"
         case Self.heartRateMeasurementUUID:
             hrHandler.handleMeasurement(data: data, peripheral: self)
+            parsedSummary = "hr=\(heartRate.map(String.init) ?? "nil") rrCount=\(latestRRIntervals.count)"
         case Self.cyclingPowerMeasurementUUID:
             powerHandler.handleCyclingPowerMeasurement(data: data, peripheral: self)
+            let balStr = powerBalance.map { String(format: "%.1f%%L", $0) } ?? "nil"
+            parsedSummary = "pwr=\(cyclingPower.map(String.init) ?? "nil")W bal=\(balStr) cad=\(cadence.map(String.init) ?? "nil")"
         case Self.cyclingPowerControlPointUUID:
             if let result = powerHandler.parseControlPointResponse(data) {
                 self.calibrationState = result
+                parsedSummary = "cpResp calState=\(result)"
+            } else {
+                parsedSummary = "cpResp unparsed"
             }
         case Self.cscMeasurementUUID:
             powerHandler.handleCSCMeasurement(data: data, peripheral: self)
+            parsedSummary = "csc cad=\(cadence.map(String.init) ?? "nil")"
         case Self.indoorBikeDataUUID:
             ftmsHandler.handleIndoorBikeData(data: data, peripheral: self)
+            parsedSummary = "ibd pwr=\(cyclingPower.map(String.init) ?? "nil")W cad=\(cadence.map(String.init) ?? "nil") hr=\(heartRate.map(String.init) ?? "nil")"
         case Self.fitnessMachineControlPointUUID:
             ftmsHandler.handleControlPointResponse(data: data, peripheral: self)
+            parsedSummary = "ftmsCPResp"
+        case Self.fitnessMachineStatusUUID:
+            parsedSummary = "ftmsStatus"
         case Self.manufacturerNameUUID:
             self.manufacturerName = String(data: data, encoding: .utf8)
+            parsedSummary = "mfr=\(manufacturerName ?? "nil")"
         case Self.modelNumberUUID:
             self.modelNumber = String(data: data, encoding: .utf8)
+            parsedSummary = "model=\(modelNumber ?? "nil")"
         case Self.firmwareRevisionUUID:
             self.firmwareRevision = String(data: data, encoding: .utf8)
+            parsedSummary = "fw=\(firmwareRevision ?? "nil")"
         case Self.batteryLevelUUID:
             if let level = data.first {
                 self.batteryLevel = Int(level)
             }
+            parsedSummary = "batt=\(batteryLevel.map(String.init) ?? "nil")%"
         default:
-            break
+            parsedSummary = "unhandled"
         }
+        
+        BLEDiagnosticsLogger.shared.log(
+            .rx,
+            device: name,
+            deviceID: id,
+            message: "char=\(characteristic.uuid.uuidString) \(parsedSummary)",
+            rawData: data
+        )
     }
     
     public func setTargetPower(_ watts: Int) {
@@ -247,23 +346,66 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
     
     public func requestZeroOffsetCalibration() {
         guard let cp = powerControlPointCharacteristic, isConnected else {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "requestZeroOffsetCalibration unavailable hasCP=\(powerControlPointCharacteristic != nil) isConnected=\(isConnected)"
+            )
             calibrationState = .failed("Zero-offset calibration unavailable")
             return
         }
         calibrationState = .calibrating
+        let cmd = PowerMeterHandler.startManualZeroOffsetCommand
         if cp.isNotifying {
             pendingCalibrationWrite = false
-            peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: cp, type: .withResponse)
+            BLEDiagnosticsLogger.shared.log(
+                .tx,
+                device: name,
+                deviceID: id,
+                message: "writeValue char=\(cp.uuid.uuidString) zeroOffset",
+                rawData: cmd
+            )
+            peripheral.writeValue(cmd, for: cp, type: .withResponse)
         } else if cp.properties.contains(.indicate) || cp.properties.contains(.notify) {
             pendingCalibrationWrite = true
+            BLEDiagnosticsLogger.shared.log(
+                .tx,
+                device: name,
+                deviceID: id,
+                message: "setNotifyValue(true) char=\(cp.uuid.uuidString) beforeZeroOffset"
+            )
             peripheral.setNotifyValue(true, for: cp)
         } else {
             pendingCalibrationWrite = false
-            peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: cp, type: .withResponse)
+            BLEDiagnosticsLogger.shared.log(
+                .tx,
+                device: name,
+                deviceID: id,
+                message: "writeValue char=\(cp.uuid.uuidString) zeroOffset (noNotifyProp)",
+                rawData: cmd
+            )
+            peripheral.writeValue(cmd, for: cp, type: .withResponse)
         }
     }
     
     public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "didUpdateNotificationState char=\(characteristic.uuid.uuidString) isNotifying=\(characteristic.isNotifying) error=\(BLEDiagnosticsLogger.describeError(error))"
+            )
+        } else {
+            BLEDiagnosticsLogger.shared.log(
+                .discovery,
+                device: name,
+                deviceID: id,
+                message: "didUpdateNotificationState char=\(characteristic.uuid.uuidString) isNotifying=\(characteristic.isNotifying)"
+            )
+        }
+        
         guard characteristic.uuid == Self.cyclingPowerControlPointUUID, pendingCalibrationWrite else { return }
         pendingCalibrationWrite = false
         if let error {
@@ -274,7 +416,33 @@ extension DiscoveredPeripheral: CBPeripheralDelegate {
             calibrationState = .failed("Sensor disconnected")
             return
         }
-        peripheral.writeValue(PowerMeterHandler.startManualZeroOffsetCommand, for: characteristic, type: .withResponse)
+        let cmd = PowerMeterHandler.startManualZeroOffsetCommand
+        BLEDiagnosticsLogger.shared.log(
+            .tx,
+            device: name,
+            deviceID: id,
+            message: "writeValue char=\(characteristic.uuid.uuidString) zeroOffset (afterNotifyReady)",
+            rawData: cmd
+        )
+        peripheral.writeValue(cmd, for: characteristic, type: .withResponse)
+    }
+    
+    public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            BLEDiagnosticsLogger.shared.log(
+                .error,
+                device: name,
+                deviceID: id,
+                message: "didWriteValue char=\(characteristic.uuid.uuidString) error=\(BLEDiagnosticsLogger.describeError(error))"
+            )
+        } else {
+            BLEDiagnosticsLogger.shared.log(
+                .tx,
+                device: name,
+                deviceID: id,
+                message: "didWriteValue char=\(characteristic.uuid.uuidString) ok"
+            )
+        }
     }
 }
 
@@ -285,6 +453,13 @@ extension DiscoveredPeripheral: FTMSControlPointTransport {
     
     public func writeControlPoint(_ data: Data) {
         guard let cp = controlPointCharacteristic else { return }
+        BLEDiagnosticsLogger.shared.log(
+            .tx,
+            device: name,
+            deviceID: id,
+            message: "writeControlPoint char=\(cp.uuid.uuidString)",
+            rawData: data
+        )
         peripheral.writeValue(data, for: cp, type: .withResponse)
     }
 }

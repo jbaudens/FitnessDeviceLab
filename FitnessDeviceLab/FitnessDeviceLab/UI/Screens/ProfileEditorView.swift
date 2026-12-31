@@ -84,12 +84,10 @@ struct ActivityProfilesManagerView: View {
                             name: "Custom Profile",
                             iconName: "bolt.fill",
                             colorName: "orange",
-                            pages: [
-                                DataPage(
-                                    title: "Main",
-                                    fields: [.power3s, .slPower3s, .currentHR, .cadence, .avgPower, .normalizedPower]
-                                )
-                            ],
+                            pinnedMetrics: ActivityProfile.defaultPinnedMetrics,
+                            rideAnalyticsFields: ActivityProfile.defaultRideAnalyticsFields,
+                            lapAnalyticsFields: ActivityProfile.defaultLapAnalyticsFields,
+                            pages: [],
                             graphs: [.workout]
                         )
                     } label: {
@@ -126,7 +124,6 @@ struct ActivityProfilesManagerView: View {
     }
     
     private func profileRow(_ profile: ActivityProfile) -> some View {
-        let fieldCount = profile.pages.reduce(0) { $0 + $1.fields.count }
         let isActive = profile.id == selectedProfile.id
         
         return HStack(spacing: 12) {
@@ -150,7 +147,7 @@ struct ActivityProfilesManagerView: View {
                             .cornerRadius(4)
                     }
                 }
-                Text("\(profile.pages.count) \(profile.pages.count == 1 ? "page" : "pages") • \(fieldCount) fields")
+                Text("\(profile.pinnedMetrics.count) pinned • \(profile.rideAnalyticsFields.count) ride • \(profile.lapAnalyticsFields.count) lap")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -183,8 +180,7 @@ struct ProfileEditorView: View {
     
     private var canSave: Bool {
         !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !draft.pages.isEmpty &&
-        draft.pages.allSatisfy { !$0.fields.isEmpty }
+        (!draft.pinnedMetrics.isEmpty || !draft.rideAnalyticsFields.isEmpty || !draft.lapAnalyticsFields.isEmpty)
     }
     
     var body: some View {
@@ -256,57 +252,51 @@ struct ProfileEditorView: View {
             }
             
             Section {
-                ForEach($draft.pages) { $page in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            TextField("Page Title", text: $page.title)
-                                .font(.headline)
-                            Spacer()
-                            if draft.pages.count > 1 {
-                                Button(role: .destructive) {
-                                    draft.pages.removeAll { $0.id == page.id }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundColor(.red)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Delete page \(page.title)")
-                            }
-                        }
-                        
-                        NavigationLink {
-                            DataPageFieldsEditorView(pageTitle: page.title.isEmpty ? "Data Page" : page.title, fields: $page.fields)
-                        } label: {
-                            HStack {
-                                Text("\(page.fields.count) \(page.fields.count == 1 ? "field" : "fields")")
-                                    .font(.subheadline)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                Text("Configure Fields")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundColor(draft.color)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                
-                Button {
-                    let pageNumber = draft.pages.count + 1
-                    draft.pages.append(
-                        DataPage(
-                            title: "Page \(pageNumber)",
-                            fields: [.power3s, .currentHR, .cadence, .avgPower]
-                        )
+                NavigationLink {
+                    DataPageFieldsEditorView(
+                        pageTitle: DashboardMetricZone.pinned.rawValue,
+                        fields: $draft.pinnedMetrics
                     )
                 } label: {
-                    Label("Add Data Page", systemImage: "plus.circle.fill")
+                    metricZoneRow(
+                        title: "Pinned Live Metrics",
+                        subtitle: "Always visible at the top (HR, 3s Power, Speed…)",
+                        count: draft.pinnedMetrics.count,
+                        icon: "pin.fill"
+                    )
                 }
-                .accessibilityIdentifier("add_data_page_button")
+                
+                NavigationLink {
+                    DataPageFieldsEditorView(
+                        pageTitle: DashboardMetricZone.rideAnalytics.rawValue,
+                        fields: $draft.rideAnalyticsFields
+                    )
+                } label: {
+                    metricZoneRow(
+                        title: "Ride Analytics & Averages",
+                        subtitle: "Session totals, averages, and optional A−B deltas",
+                        count: draft.rideAnalyticsFields.count,
+                        icon: "chart.bar.fill"
+                    )
+                }
+                
+                NavigationLink {
+                    DataPageFieldsEditorView(
+                        pageTitle: DashboardMetricZone.lapAnalytics.rawValue,
+                        fields: $draft.lapAnalyticsFields
+                    )
+                } label: {
+                    metricZoneRow(
+                        title: "Lap Analytics & Averages",
+                        subtitle: "Current lap averages, pacing, and optional A−B deltas",
+                        count: draft.lapAnalyticsFields.count,
+                        icon: "flag.checkered"
+                    )
+                }
             } header: {
-                Text("Data Pages (\(draft.pages.count))")
+                Text("Dashboard Metrics")
             } footer: {
-                Text("Each page must have at least one metric field.")
+                Text("You can also add, remove, and reorder metrics directly while riding; changes save automatically to the active profile.")
             }
         }
         .navigationTitle(isNew ? "New Profile" : "Edit Profile")
@@ -329,6 +319,38 @@ struct ProfileEditorView: View {
                 .accessibilityIdentifier("save_profile_button")
             }
         }
+    }
+    
+    private func metricZoneRow(title: String, subtitle: String, count: Int, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(draft.color)
+                .frame(width: 28, height: 28)
+                .background(draft.color.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            
+            Spacer(minLength: 4)
+            
+            Text("\(count)")
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+                .foregroundColor(draft.color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(draft.color.opacity(0.12))
+                .clipShape(Capsule())
+        }
+        .padding(.vertical, 2)
     }
     
     private func graphBinding(for graph: GraphType) -> Binding<Bool> {

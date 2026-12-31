@@ -83,17 +83,19 @@ public enum UnitSystem: String, Codable, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-/// Reference elevation used when displaying altitude-adjusted equivalent power metrics.
+/// Reference elevation used when displaying power metrics across the live dashboard and laps.
 public enum AltitudePowerReference: String, Codable, CaseIterable, Identifiable, Sendable {
-    case seaLevel = "Sea Level"
+    case current = "Current"
     case home = "Home"
+    case seaLevel = "Sea Level"
     public var id: String { rawValue }
     
     /// Concise prefix for tight metric labels and badges.
     public var shortLabel: String {
         switch self {
-        case .seaLevel: return "SL"
+        case .current: return "ACT"
         case .home: return "HOME"
+        case .seaLevel: return "SL"
         }
     }
 }
