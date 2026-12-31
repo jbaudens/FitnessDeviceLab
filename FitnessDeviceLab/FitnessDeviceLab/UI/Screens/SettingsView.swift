@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @State private var viewModel: SettingsViewModel
     @State private var showingResetConfirmation = false
+    @State private var showingBLEDiagnostics = false
     @FocusState private var isNumericFieldFocused: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     
@@ -24,6 +25,7 @@ struct SettingsView: View {
                             environmentSection(vm: viewModel)
                             intervalsSection(vm: viewModel)
                             aiAssistantSection(vm: viewModel)
+                            diagnosticsSection
                             
                             Button(role: .destructive) {
                                 showingResetConfirmation = true
@@ -90,6 +92,19 @@ struct SettingsView: View {
                     }
                     
                     Section {
+                        Button {
+                            showingBLEDiagnostics = true
+                        } label: {
+                            Label("BLE Traffic & Diagnostics Logs", systemImage: "doc.text.magnifyingglass")
+                        }
+                        .accessibilityIdentifier("settings_ble_diagnostics_button")
+                    } header: {
+                        Text("Diagnostics")
+                    } footer: {
+                        Text("Always-on CoreBluetooth capture with automatic 15-session / 50 MB rotation. Share logs to troubleshoot sensors.")
+                    }
+                    
+                    Section {
                         NavigationLink("View Power Zones") {
                             ScrollView {
                                 zoneTable(title: "Power Zones (Coggan)", ftp: viewModel.settings.userFTP, lthr: nil)
@@ -131,6 +146,9 @@ struct SettingsView: View {
             }
         }
         #endif
+        .sheet(isPresented: $showingBLEDiagnostics) {
+            BLEDiagnosticsView()
+        }
         .confirmationDialog("Reset All Settings?", isPresented: $showingResetConfirmation, titleVisibility: .visible) {
             Button("Reset to Defaults", role: .destructive) {
                 viewModel.resetToDefaults()
@@ -283,6 +301,29 @@ struct SettingsView: View {
             headerLabel("AI Assistant", icon: "sparkles")
             VStack(spacing: 12) {
                 aiAssistantRows(vm: vm)
+            }
+            .padding()
+            .background(Color.secondary.opacity(0.05))
+            .cornerRadius(12)
+        }
+    }
+    
+    @ViewBuilder
+    private var diagnosticsSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            headerLabel("Diagnostics", icon: "doc.text.magnifyingglass")
+            VStack(alignment: .leading, spacing: 10) {
+                Text("CoreBluetooth traffic is captured automatically to rotating session logs so real hardware issues can be diagnosed without Xcode.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Button {
+                    showingBLEDiagnostics = true
+                } label: {
+                    Label("Open BLE Diagnostics & Logs", systemImage: "waveform.path.ecg")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("settings_ble_diagnostics_button")
             }
             .padding()
             .background(Color.secondary.opacity(0.05))
