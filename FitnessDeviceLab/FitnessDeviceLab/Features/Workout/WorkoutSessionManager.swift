@@ -202,6 +202,8 @@ public class WorkoutSessionManager {
         isPaused = true
         recorderA.isRecording = false
         recorderB.isRecording = false
+        recorderA.resetSpeed()
+        recorderB.resetSpeed()
         setpointCalculator.resetTiming()
         sessionTimer.pause()
     }

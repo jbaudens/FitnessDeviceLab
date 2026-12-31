@@ -21,6 +21,8 @@ public class SessionRecorder {
     
     private let settings: SettingsProvider
     private let exportDirectory: URL?
+    private var simulatedSpeed: Double = 0.0
+    private var lastPulseTime: Date? = nil
     
     public init(settings: SettingsProvider, exportDirectory: URL? = nil, now: @escaping () -> Date = Date.init) {
         self.settings = settings
@@ -31,13 +33,36 @@ public class SessionRecorder {
     public func prepare() {
         trackpoints.removeAll()
         latestPoint = nil
+        simulatedSpeed = 0.0
+        lastPulseTime = nil
         engine.reset()
+    }
+    
+    /// Brings virtual speed cleanly to zero (used on workout pause so riders start from rest on resume).
+    public func resetSpeed() {
+        simulatedSpeed = 0.0
+        lastPulseTime = nil
+        engine.currentSpeed = 0.0
     }
     
     public func pulse(time: Date, altitude: Double?, rrIntervals: [Double], lapStartTime: Date?, lapDuration: TimeInterval = 0) {
         let power = powerSource?.cyclingPower
         let totalWeight = settings.userWeight + Constants.Physics.defaultBikeWeight
-        let estimatedSpeed = PhysicsUtilities.estimateSpeed(power: Double(power ?? 0), totalWeight: totalWeight)
+        let dt: TimeInterval
+        if let lastPulseTime {
+            let raw = time.timeIntervalSince(lastPulseTime)
+            dt = (raw > 0 && raw <= 10.0) ? raw : 1.0
+        } else {
+            dt = 1.0
+        }
+        lastPulseTime = time
+        
+        simulatedSpeed = PhysicsUtilities.stepSpeed(
+            currentSpeed: simulatedSpeed,
+            power: Double(power ?? 0),
+            totalWeight: totalWeight,
+            dt: dt
+        )
         
         let pt = Trackpoint(
             time: time,
@@ -45,7 +70,7 @@ public class SessionRecorder {
             power: power,
             cadence: cadenceSource?.cadence,
             altitude: altitude,
-            speed: estimatedSpeed,
+            speed: simulatedSpeed,
             powerBalance: powerSource?.powerBalance,
             dfaAlpha1: engine.hrvMetrics.dfaAlpha1,
             rrIntervals: rrIntervals

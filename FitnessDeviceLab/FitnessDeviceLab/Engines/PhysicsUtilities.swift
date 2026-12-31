@@ -30,4 +30,49 @@ public struct PhysicsUtilities {
         
         return max(0, v)
     }
+    
+    /// Advances virtual cycling speed (m/s) over `dt` seconds with realistic translational inertia
+    /// using Newton's 2nd law: `a = (F_power - F_rolling - F_aero) / totalWeight`.
+    ///
+    /// At steady power this converges to `estimateSpeed(power:totalWeight:)`, while surges ramp
+    /// smoothly and brief coasting (0 W) decays naturally instead of dropping immediately to zero.
+    nonisolated public static func stepSpeed(
+        currentSpeed: Double,
+        power: Double,
+        totalWeight: Double,
+        dt: TimeInterval
+    ) -> Double {
+        guard totalWeight > 0, dt > 0 else { return max(0, currentSpeed) }
+        
+        let clampedPower = max(0, power)
+        let clampedDt = min(dt, 10.0)
+        let substeps = max(1, Int((clampedDt / 0.1).rounded()))
+        let h = clampedDt / Double(substeps)
+        
+        let dragFactor = 0.5 * Constants.Physics.dragCoefficient * Constants.Physics.frontalArea * Constants.Physics.airDensity
+        let rollingForce = Constants.Physics.rollingResistanceCoeff * totalWeight * Constants.Physics.gravity
+        let maxLaunchForce = totalWeight * 4.0 // Caps low-speed launch torque (~4 m/s² max acceleration)
+        let stopThresholdMS = 0.4 // ~1.4 km/h clean stop threshold while coasting
+        
+        var v = max(0, currentSpeed)
+        for _ in 0..<substeps {
+            let resistiveForce = rollingForce + dragFactor * v * v
+            let driveForce: Double
+            if clampedPower > 0 {
+                driveForce = min(clampedPower / max(v, 0.5), maxLaunchForce)
+            } else {
+                driveForce = 0
+            }
+            
+            let acceleration = (driveForce - resistiveForce) / totalWeight
+            v = max(0, v + acceleration * h)
+            
+            if clampedPower <= 0 && v < stopThresholdMS {
+                v = 0
+                break
+            }
+        }
+        
+        return v
+    }
 }
